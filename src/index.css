@@ -71,6 +71,9 @@ html[data-theme="library"]{
 /* ============ BASE ============ */
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
+/* Never let a stray wide element force horizontal scroll / zoom-out on
+   phones: the layout viewport stays the device width. */
+html, body { overflow-x: clip; }
 body {
   margin: 0;
   background: var(--bg);

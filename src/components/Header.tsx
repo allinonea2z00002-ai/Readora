@@ -74,7 +74,7 @@ export default function Header() {
         className={`app-header fixed inset-x-0 top-0 z-[60] border-b border-line ${hidden ? 'hide' : ''}`}
         style={{ background: 'var(--hdr)', backdropFilter: 'blur(18px)', WebkitBackdropFilter: 'blur(18px)' }}
       >
-      <div className="mx-auto flex max-w-[1120px] items-center gap-2.5 px-3.5 py-2">
+      <div className="mx-auto flex max-w-[1120px] items-center gap-2.5 px-3 py-2 sm:px-3.5">
         <Link to="/" className="flex flex-none items-center gap-2.5">
           <span
             className={`grid h-9 w-9 flex-none place-items-center rounded-[11px] text-xl text-white ${theme === 'minimal' || theme === 'library' ? 'font-bold' : 'font-serif'}`}
@@ -84,7 +84,7 @@ export default function Header() {
           </span>
           <span className="leading-none">
             <b className={wordmarkCls}>READORA</b>
-            <small className="mt-0.5 block text-[9.5px] font-semibold tracking-[2.5px] text-mut">
+            <small className="mt-0.5 hidden text-[9.5px] font-semibold tracking-[2.5px] text-mut min-[400px]:block">
               রিডোরা · DIGITAL LIBRARY
             </small>
           </span>
@@ -118,7 +118,7 @@ export default function Header() {
           <button
             type="button"
             onClick={toggleFullscreen}
-            className="grid h-9 w-9 place-items-center rounded-full border border-line bg-glass text-ink2 hover:bg-glass2"
+            className="hidden h-9 w-9 place-items-center rounded-full border border-line bg-glass text-ink2 hover:bg-glass2 sm:grid"
             aria-label={isFs ? t('exitFs') : 'Fullscreen'}
             title={isFs ? t('exitFs') : 'Fullscreen'}
           >
@@ -147,7 +147,6 @@ export default function Header() {
               </svg>
             </button>
           )}
-          {user && <NotificationBell />}
           {user ? (
             <button
               type="button"

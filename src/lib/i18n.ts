@@ -131,6 +131,7 @@ export const I18N: Record<Lang, Record<string, string | string[]>> = {
     b4s: 'নতুন বই সবার আগে প্রিমিয়াম পাঠকের কাছে',
     // Auth / admin (new keys for the production app)
     signIn: 'লগইন',
+    logOut: 'লগ আউট',
     signUp: 'সাইন আপ',
     email: 'ইমেইল',
     password: 'পাসওয়ার্ড',
@@ -796,6 +797,7 @@ export const I18N: Record<Lang, Record<string, string | string[]>> = {
     b4s: 'New books reach premium readers first',
     // Auth / admin (new keys for the production app)
     signIn: 'Sign in',
+    logOut: 'Log out',
     signUp: 'Sign up',
     email: 'Email',
     password: 'Password',

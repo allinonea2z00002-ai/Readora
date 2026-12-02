@@ -86,7 +86,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       {toastMsg !== null && (
         <div
           role="status"
-          className="fixed bottom-20 left-1/2 z-[100] -translate-x-1/2 rounded-full bg-ink px-5 py-2.5 text-sm font-medium text-white shadow-card md:bottom-8"
+          className="fixed bottom-20 left-1/2 z-[100] max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full bg-ink px-5 py-2.5 text-center text-sm font-medium text-white shadow-card md:bottom-8"
         >
           {toastMsg}
         </div>

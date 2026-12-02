@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { BOOKS } from '../data/books'
 import { useAuth } from '../contexts/AuthContext'
 import { useApp } from '../contexts/AppContext'
@@ -130,7 +130,8 @@ function dayKey(d: Date): string {
 }
 
 export default function DashboardPage() {
-  const { user, profile, loading, isPremium, refreshProfile } = useAuth()
+  const { user, profile, loading, isPremium, refreshProfile, signOut } = useAuth()
+  const navigate = useNavigate()
   const { theme, setTheme, lang } = useApp()
   const tx = useT()
   const [remoteProgress, setRemoteProgress] = useState<ProgressRow[]>([])
@@ -443,6 +444,11 @@ export default function DashboardPage() {
     window.setTimeout(() => setLinkCopied(false), 2000)
   }
 
+  async function handleLogout() {
+    await signOut()
+    navigate('/')
+  }
+
   if (loading) {
     return (
       <div className="mx-auto max-w-5xl px-4 py-16 text-center text-mut">
@@ -584,13 +590,13 @@ export default function DashboardPage() {
       {/* Cross-device sync (batch 3, feature 1) */}
       <section className="mt-8 rounded-2xl border border-line bg-card p-4">
         <div className="flex items-center justify-between gap-3">
-          <h2 className="text-lg font-bold">{tx('syncTitle', 'সব ডিভাইসে সিঙ্ক')}</h2>
+          <h2 className="min-w-0 text-lg font-bold">{tx('syncTitle', 'সব ডিভাইসে সিঙ্ক')}</h2>
           {user && (
             <button
               type="button"
               onClick={() => void runSync()}
               disabled={syncState === 'syncing'}
-              className="rounded-full bg-ink px-4 py-1.5 text-sm font-medium text-white disabled:opacity-50"
+              className="shrink-0 rounded-full bg-ink px-4 py-1.5 text-sm font-medium text-white disabled:opacity-50"
             >
               {tx('syncNow', 'এখনই সিঙ্ক করো')}
             </button>
@@ -702,7 +708,7 @@ export default function DashboardPage() {
           <h2 className="mt-8 text-lg font-bold">{tx('weekly', 'এই সপ্তাহে')}</h2>
           <div className={chartCls}>
             {week.counts.map((c, i) => (
-              <div key={i} className="flex flex-1 flex-col items-center gap-1">
+              <div key={i} className="flex min-w-0 flex-1 flex-col items-center gap-1">
                 <span className="text-xs font-semibold">{c}</span>
                 <div
                   className="w-6 rounded-t-md bg-acc sm:w-8"
@@ -889,6 +895,13 @@ export default function DashboardPage() {
                   </span>
                 </span>
               </label>
+              <button
+                type="button"
+                className="btn-ghost mt-4 w-full text-red-600"
+                onClick={() => void handleLogout()}
+              >
+                {tx('logOut', 'লগ আউট')}
+              </button>
             </div>
           )}
 

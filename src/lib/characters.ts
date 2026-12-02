@@ -11,12 +11,15 @@
 // - On a DB error: returns [] (no silent fallback, which would hide
 //   DB state — same rule as catalog.ts / reviews.ts).
 //
-// This layer is read-only. Character writes are an admin/author job
-// (RLS allows only is_admin() / is_author()); the AdminPage integrator
-// can add insert/update/delete calls here later if needed.
+// This layer is read-only for fetching. Character writes are an
+// admin/author job (RLS allows only is_admin() / is_author());
+// insertCharacters() below is the write path the AdminPage auto
+// feature uses — the admin reviews the auto-found candidates first,
+// then confirms, and only then are they upserted.
 
 import { isSupabaseConfigured, supabase } from './supabase'
 import { resolveBookUuid } from './reviews'
+import type { AutoCharacterCandidate } from './characterAuto'
 
 export type CharacterRole = 'প্রধান' | 'সহায়ক'
 
@@ -79,4 +82,48 @@ export async function fetchCharacters(bookSlug: string): Promise<Character[]> {
     return []
   }
   return ((data ?? []) as unknown as CharacterRow[]).map(mapRow)
+}
+
+export interface InsertCharactersResult {
+  ok: boolean
+  inserted: number
+  error?: string
+}
+
+/**
+ * Insert (or update, on the UNIQUE (book_id, name) constraint) the
+ * admin-reviewed auto character candidates for a book. Returns an
+ * error string instead of throwing, so the AdminPage can show it.
+ */
+export async function insertCharacters(
+  bookSlug: string,
+  candidates: AutoCharacterCandidate[],
+): Promise<InsertCharactersResult> {
+  if (!bookSlug || candidates.length === 0) {
+    return { ok: false, inserted: 0, error: 'কোনো চরিত্র পাওয়া যায়নি।' }
+  }
+  if (!isSupabaseConfigured()) {
+    return { ok: false, inserted: 0, error: 'Supabase যুক্ত করা হয়নি।' }
+  }
+  const bookUuid = await resolveBookUuid(bookSlug)
+  if (!bookUuid) {
+    return { ok: false, inserted: 0, error: 'বইটি Supabase-এ পাওয়া যায়নি।' }
+  }
+  const rows = candidates.map((c) => ({
+    book_id: bookUuid,
+    name: c.name,
+    name_en: c.nameEn || null,
+    description: c.description,
+    description_en: c.descriptionEn,
+    role: c.role,
+    sort_order: c.sortOrder,
+  }))
+  const { error } = await supabase
+    .from('characters')
+    .upsert(rows, { onConflict: 'book_id,name' })
+  if (error) {
+    console.error('characters: failed to save characters', bookSlug, error.message)
+    return { ok: false, inserted: 0, error: error.message }
+  }
+  return { ok: true, inserted: rows.length }
 }

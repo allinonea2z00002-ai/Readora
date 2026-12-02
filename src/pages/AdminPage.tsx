@@ -17,6 +17,14 @@ import type { AuthorApplication, AuthorBook, PayoutRequest } from '../lib/author
 import { listPublishers } from '../lib/publishers'
 import type { Publisher } from '../lib/publishers'
 import { notifyPriceDrop } from '../lib/notifications'
+import { extractCharacters, extractCharactersFromText } from '../lib/characterAuto'
+import type { AutoCharacterCandidate } from '../lib/characterAuto'
+import { extractAllForBook } from '../lib/bookAuto'
+import type { AutoSummary } from '../lib/bookAuto'
+import { insertCharacters } from '../lib/characters'
+import { saveSummary } from '../lib/summaries'
+import { saveQuiz } from '../lib/quizzes'
+import type { QuizQuestion } from '../data/quizzes'
 
 function useT() {
   const { t } = useApp()
@@ -134,6 +142,15 @@ export default function AdminPage() {
   const [pubDesc, setPubDesc] = useState('')
   const [pubLogoFile, setPubLogoFile] = useState<File | null>(null)
   const [addingPub, setAddingPub] = useState(false)
+  // Auto features — characters / summary / quiz from the book text.
+  // Nothing is saved until the admin reviews the preview and confirms.
+  const [autoBookSlug, setAutoBookSlug] = useState('')
+  const [autoText, setAutoText] = useState('')
+  const [autoCandidates, setAutoCandidates] = useState<AutoCharacterCandidate[] | null>(null)
+  const [autoSummary, setAutoSummary] = useState<AutoSummary | null>(null)
+  const [autoQuiz, setAutoQuiz] = useState<QuizQuestion[] | null>(null)
+  const [autoBusy, setAutoBusy] = useState(false)
+  const [autoSaving, setAutoSaving] = useState(false)
   // Feature 5 — Authors: applications, pending books, payout requests.
   const [authorApps, setAuthorApps] = useState<AuthorApplication[]>([])
   const [pendingBooks, setPendingBooks] = useState<AuthorBook[]>([])
@@ -380,6 +397,102 @@ export default function AdminPage() {
     }
   }
 
+  // Auto features — rule-based, not AI (see src/lib/characterAuto.ts
+  // and src/lib/bookAuto.ts). The admin always reviews the preview
+  // before anything is saved.
+  function autoParas(): string[] {
+    return autoText.split(/\n+/).map((p) => p.trim()).filter(Boolean)
+  }
+
+  function runAutoCharacters() {
+    const slug = autoBookSlug || books[0]?.slug || ''
+    if (!slug) {
+      showToast(tx('autoNoBook', 'প্রথমে একটি বই বেছে নিন।'))
+      return
+    }
+    const paras = autoParas()
+    const found =
+      paras.length > 0
+        ? extractCharactersFromText(paras, slug)
+        : extractCharacters(slug)
+    setAutoCandidates(found)
+    setAutoSummary(null)
+    setAutoQuiz(null)
+    showToast(
+      found.length > 0
+        ? tx('autoFoundChars', `${found.length}টি চরিত্র পাওয়া গেছে — দেখে নিয়ে সেভ করুন।`)
+        : tx('autoNoChars', 'এই লেখা থেকে কোনো চরিত্র পাওয়া যায়নি।'),
+    )
+  }
+
+  function runAutoAll() {
+    const slug = autoBookSlug || books[0]?.slug || ''
+    if (!slug) {
+      showToast(tx('autoNoBook', 'প্রথমে একটি বই বেছে নিন।'))
+      return
+    }
+    setAutoBusy(true)
+    try {
+      const result = extractAllForBook(slug, autoText)
+      setAutoCandidates(result.characters)
+      setAutoSummary(result.summary)
+      setAutoQuiz(result.quiz)
+      const parts = [
+        `${result.characters.length} চরিত্র`,
+        result.summary ? 'সারাংশ' : null,
+        result.quiz.length > 0 ? `${result.quiz.length}টি প্রশ্ন` : null,
+      ]
+        .filter(Boolean)
+        .join(', ')
+      showToast(
+        parts
+          ? tx('autoAllFound', `পাওয়া গেছে: ${parts} — দেখে নিয়ে সেভ করুন।`)
+          : tx('autoAllNone', 'এই লেখা থেকে কিছু বানানো যায়নি।'),
+      )
+    } finally {
+      setAutoBusy(false)
+    }
+  }
+
+  async function saveAutoAll() {
+    const slug = autoBookSlug || books[0]?.slug || ''
+    if (!slug) return
+    if (!isSupabaseConfigured()) {
+      showToast(tx('demoNoSave', 'ডেমো মোড — পরিবর্তন শুধু এই স্ক্রিনেই থাকবে।'))
+      return
+    }
+    setAutoSaving(true)
+    const done: string[] = []
+    const failed: string[] = []
+    if (autoCandidates && autoCandidates.length > 0) {
+      const res = await insertCharacters(slug, autoCandidates)
+      if (res.ok) done.push(`${res.inserted} চরিত্র`)
+      else failed.push(`চরিত্র (${res.error ?? 'ব্যর্থ'})`)
+    }
+    if (autoSummary) {
+      const res = await saveSummary(slug, autoSummary.bn, autoSummary.en)
+      if (!res.error && res.summary) done.push('সারাংশ')
+      else failed.push('সারাংশ')
+    }
+    if (autoQuiz && autoQuiz.length > 0) {
+      const res = await saveQuiz(slug, autoQuiz)
+      if (!res.error && res.quiz) done.push(`${autoQuiz.length}টি প্রশ্ন`)
+      else failed.push('কুইজ')
+    }
+    setAutoSaving(false)
+    if (done.length > 0) {
+      setAutoCandidates(null)
+      setAutoSummary(null)
+      setAutoQuiz(null)
+      showToast(
+        tx('autoSaved', `সেভ হয়েছে: ${done.join(', ')}`) +
+          (failed.length > 0 ? ` — হয়নি: ${failed.join(', ')}` : ''),
+      )
+    } else {
+      showToast(tx('autoSaveFail', 'কিছুই সেভ হয়নি — আবার চেষ্টা করুন।'))
+    }
+  }
+
   // Batch 2 — add a publisher (logo uploads to the `covers` bucket).
   async function addPublisher(e: FormEvent) {
     e.preventDefault()
@@ -621,6 +734,116 @@ export default function AdminPage() {
             ))}
           </tbody>
         </table>
+      </div>
+
+      {/* Auto features — characters, summary and quiz from the book text.
+          Rule-based only, never AI; the admin reviews before saving. */}
+      <h2 className="mt-8 text-lg font-bold">{tx('autoTitle', 'অটো বানাও')}</h2>
+      <p className="mt-1 text-sm text-mut">
+        {tx(
+          'autoSub',
+          'বই বেছে নিন — লেখা থেকে চরিত্র, সারাংশ আর কুইজ নিজে থেকে বানানো হবে। সেভ করার আগে দেখে নিন, ভুল থাকলে মুছে ফেলুন।',
+        )}
+      </p>
+      <div className="card mt-3 space-y-3 p-4">
+        <div className="flex flex-wrap gap-2">
+          <select
+            className="input flex-1"
+            value={autoBookSlug || books[0]?.slug || ''}
+            onChange={(e) => setAutoBookSlug(e.target.value)}
+            aria-label={tx('book', 'বই')}
+          >
+            {books.map((b) => (
+              <option key={b.slug} value={b.slug}>
+                {b.title}
+              </option>
+            ))}
+          </select>
+        </div>
+        <textarea
+          className="input w-full"
+          rows={3}
+          value={autoText}
+          onChange={(e) => setAutoText(e.target.value)}
+          placeholder={tx(
+            'autoTextPh',
+            'নতুন গল্পের নমুনা লেখা এখানে বসান (খালি রাখলে বইয়ের সংরক্ষিত নমুনা লেখা ব্যবহার হবে)',
+          )}
+        />
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="btn btn-primary" onClick={runAutoCharacters} disabled={autoBusy}>
+            {tx('autoCharsBtn', 'অটো চরিত্র বানাও')}
+          </button>
+          <button type="button" className="btn btn-gold" onClick={runAutoAll} disabled={autoBusy}>
+            {autoBusy ? tx('autoWorking', 'বানানো হচ্ছে…') : tx('autoAllBtn', 'অটো সব বানাও')}
+          </button>
+        </div>
+
+        {autoCandidates !== null && (
+          <div>
+            <h3 className="text-sm font-bold">
+              {tx('autoCharsPreview', 'চরিত্র')} ({autoCandidates.length})
+            </h3>
+            {autoCandidates.length === 0 ? (
+              <p className="mt-1 text-sm text-mut">{tx('autoNoChars', 'এই লেখা থেকে কোনো চরিত্র পাওয়া যায়নি।')}</p>
+            ) : (
+              <ul className="mt-2 space-y-2">
+                {autoCandidates.map((c, i) => (
+                  <li key={`${c.name}-${i}`} className="flex items-start justify-between gap-2 rounded-lg border border-line px-3 py-2 text-sm">
+                    <span>
+                      <span className="font-medium">{c.name}</span>
+                      <span className="ml-2 text-xs text-mut">
+                        {c.role === 'প্রধান' ? tx('mainRole', 'প্রধান') : tx('supportRole', 'সহায়ক')}
+                      </span>
+                      {c.description && <span className="mt-1 block text-mut">{c.description}</span>}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-ghost !px-2 !py-1 text-xs"
+                      onClick={() =>
+                        setAutoCandidates((prev) => (prev ?? []).filter((_, j) => j !== i))
+                      }
+                      aria-label={tx('remove', 'মুছে ফেলো')}
+                    >
+                      ✕
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {autoSummary && (
+          <div>
+            <h3 className="text-sm font-bold">{tx('autoSummaryPreview', 'সারাংশ')}</h3>
+            <p className="mt-1 text-sm text-mut">{autoSummary.bn}</p>
+          </div>
+        )}
+
+        {autoQuiz !== null && autoQuiz.length > 0 && (
+          <div>
+            <h3 className="text-sm font-bold">
+              {tx('autoQuizPreview', 'কুইজ')} ({autoQuiz.length})
+            </h3>
+            <ul className="mt-2 space-y-2 text-sm">
+              {autoQuiz.map((q, i) => (
+                <li key={i} className="rounded-lg border border-line px-3 py-2">
+                  <span className="font-medium">{q.q.bn}</span>
+                  <span className="mt-1 block text-mut">
+                    {q.options.map((o, oi) => `${oi === q.answer ? '✓' : '·'} ${o.bn}`).join('  ')}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {(autoCandidates !== null || autoSummary || (autoQuiz !== null && autoQuiz.length > 0)) && (
+          <button type="button" className="btn btn-primary w-full" onClick={() => void saveAutoAll()} disabled={autoSaving}>
+            {autoSaving ? tx('saving', 'সেভ হচ্ছে…') : tx('autoSaveBtn', 'দেখে নিয়ে সেভ করো')}
+          </button>
+        )}
       </div>
 
       {/* Batch 2 — Publishers */}

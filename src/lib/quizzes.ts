@@ -116,6 +116,54 @@ export async function fetchQuiz(bookSlug: string): Promise<Quiz | null> {
   return { id: row.id, bookId: bookSlug, questions: row.questions }
 }
 
+export type SaveQuizError =
+  | 'not-configured'
+  | 'not-signed-in'
+  | 'empty'
+  | 'save-failed'
+
+/**
+ * Create or replace the quiz for a book (admin/author write path used
+ * by the AdminPage auto feature). The upsert targets the UNIQUE
+ * (book_id) constraint, so a second save edits the existing quiz
+ * instead of creating a duplicate. RLS restricts writes to admins —
+ * a rejected write surfaces as 'save-failed'. Questions must be
+ * exactly the QuizQuestion shape (4 options, answer 0–3).
+ */
+export async function saveQuiz(
+  bookSlug: string,
+  questions: QuizQuestion[],
+): Promise<{ quiz: Quiz | null; error: SaveQuizError | null }> {
+  if (!questions || questions.length === 0 || !isValidQuiz(questions)) {
+    return { quiz: null, error: 'empty' }
+  }
+  if (!isSupabaseConfigured()) {
+    return { quiz: null, error: 'not-configured' }
+  }
+  const bookUuid = await resolveBookUuid(bookSlug)
+  if (!bookUuid) {
+    return { quiz: null, error: 'save-failed' }
+  }
+  const { data: userData } = await supabase.auth.getUser()
+  if (!userData.user) {
+    return { quiz: null, error: 'not-signed-in' }
+  }
+  const { data, error } = await supabase
+    .from('quizzes')
+    .upsert({ book_id: bookUuid, questions }, { onConflict: 'book_id' })
+    .select('id, book_id, questions')
+    .single()
+  if (error || !data) {
+    console.error('quizzes: failed to save quiz', error?.message)
+    return { quiz: null, error: 'save-failed' }
+  }
+  const row = data as { id: string; questions: unknown }
+  if (!isValidQuiz(row.questions)) {
+    return { quiz: null, error: 'save-failed' }
+  }
+  return { quiz: { id: row.id, bookId: bookSlug, questions: row.questions }, error: null }
+}
+
 /**
  * Record a finished quiz. `quizId` is the id fetchQuiz returned (the
  * Supabase row uuid when loaded from the DB, the book slug for the

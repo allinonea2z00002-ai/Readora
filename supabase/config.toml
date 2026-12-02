@@ -1,0 +1,15 @@
+# READORA — Supabase project config.
+# Placeholder project id: run `supabase link --project-ref <real-ref>` and
+# update this value, or set it when the project is created in the dashboard.
+project_id = "readora"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "storage"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[auth]
+enabled = true
+port = 9999

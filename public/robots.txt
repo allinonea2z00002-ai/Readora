@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://readora.vercel.app/sitemap.xml

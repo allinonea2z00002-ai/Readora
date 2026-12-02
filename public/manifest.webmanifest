@@ -1,0 +1,39 @@
+{
+  "background_color": "#f6efe1",
+  "description": "READORA — প্রিমিয়াম ডিজিটাল বই পড়ার প্ল্যাটফর্ম। বাংলা ও English বই, PDF ও EPUB রিডার, অফলাইন পড়া।",
+  "dir": "ltr",
+  "display": "standalone",
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "any",
+      "src": "/icon.svg",
+      "type": "image/svg+xml"
+    },
+    {
+      "purpose": "any",
+      "sizes": "192x192",
+      "src": "/icon-192.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "512x512",
+      "src": "/icon-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "512x512",
+      "src": "/icon-512.png",
+      "type": "image/png"
+    }
+  ],
+  "lang": "bn",
+  "name": "READORA — রিডোরা",
+  "orientation": "portrait",
+  "scope": "/",
+  "short_name": "READORA",
+  "start_url": "/",
+  "theme_color": "#177a4c"
+}

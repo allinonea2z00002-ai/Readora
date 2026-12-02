@@ -1,0 +1,298 @@
+// Catalog data layer — the storefront reads the Supabase database, not the
+// hardcoded list in src/data/books.ts.
+//
+// - Supabase configured: books / categories / plans come from the `books`,
+//   `categories` and `plans` tables, so admin edits in the database show up
+//   on the site.
+// - Supabase NOT configured (demo / offline mode): the hardcoded lists in
+//   src/data/books.ts are the fallback. That file is the offline fallback
+//   only, never the source of truth when Supabase is configured. When
+//   Supabase IS configured and a query fails, these functions return [] (no
+//   silent fallback to hardcoded data, which would hide DB state).
+//
+// Security: the `books.file_path` column is NEVER selected here. The client
+// must never receive a raw storage path for a book file — file URLs come
+// only from the `book-file-url` Edge Function as short-lived signed URLs
+// (see requestBookFileUrl below), after the server-side premium check.
+
+import { BOOKS, CATEGORIES, PLANS } from '../data/books'
+import type { Book, Plan } from '../data/books'
+import { isSupabaseConfigured, supabase } from './supabase'
+
+export type Category = { bn: string; en: string }
+
+// NOTE: file_path is deliberately absent from this select list.
+const BOOK_COLUMNS =
+  'slug, title, author, lang, format, tier, pages, rating, rating_count, year, featured, trend, cover_c1, cover_c2, cover_pat, cover_orn, desc_bn, desc_en, price_bdt, cover_url, status, audio_url, publisher_id, is_children, series_id, volume_no, categories(name_bn, name_en)'
+
+interface CategoryEmbedded {
+  name_bn: string
+  name_en: string
+}
+
+interface BookRow {
+  slug: string
+  title: string
+  author: string
+  lang: string
+  format: string
+  tier: string
+  pages: number | null
+  rating: number | null
+  rating_count: number | null
+  year: number | null
+  featured: boolean | null
+  trend: number | null
+  cover_c1: string | null
+  cover_c2: string | null
+  cover_pat: number | null
+  cover_orn: string | null
+  desc_bn: string | null
+  desc_en: string | null
+  price_bdt: number | null
+  cover_url: string | null
+  status: string | null
+  audio_url: string | null
+  publisher_id: string | null
+  is_children: boolean | null
+  series_id: string | null
+  volume_no: number | null
+  categories: CategoryEmbedded | CategoryEmbedded[] | null
+}
+
+interface CategoryRow {
+  slug: string
+  name_bn: string
+  name_en: string
+}
+
+interface PlanRow {
+  slug: string
+  name_bn: string | null
+  name_en: string | null
+  price_bdt: number | null
+  features_bn: unknown
+  features_en: unknown
+}
+
+function embeddedCategory(value: BookRow['categories']): CategoryEmbedded | null {
+  if (!value) return null
+  return Array.isArray(value) ? (value[0] ?? null) : value
+}
+
+function asTier(value: string): 'free' | 'premium' {
+  return value === 'premium' ? 'premium' : 'free'
+}
+
+function asFormat(value: string): 'PDF' | 'EPUB' {
+  return value === 'EPUB' ? 'EPUB' : 'PDF'
+}
+
+function asLang(value: string): 'bn' | 'en' {
+  return value === 'en' ? 'en' : 'bn'
+}
+
+function mapBookRow(row: BookRow): Book {
+  const cat = embeddedCategory(row.categories)
+  return {
+    id: row.slug,
+    title: row.title ?? '',
+    author: row.author ?? '',
+    cat: cat?.name_bn ?? '',
+    catEn: cat?.name_en ?? '',
+    lang: asLang(row.lang),
+    format: asFormat(row.format),
+    tier: asTier(row.tier),
+    pages: row.pages ?? 0,
+    rating: Number(row.rating ?? 0) || 0,
+    rc: row.rating_count ?? 0,
+    year: row.year ?? 0,
+    featured: row.featured ?? false,
+    trend: row.trend ?? 0,
+    c1: row.cover_c1 ?? '#0e5f4a',
+    c2: row.cover_c2 ?? '#123f6e',
+    pat: row.cover_pat ?? 0,
+    orn: row.cover_orn ?? '✦',
+    descBn: row.desc_bn ?? '',
+    descEn: row.desc_en ?? '',
+    // Per-book price (migration 006) and author cover image: surfaced so
+    // the buy button (Feature 7) can price the book and the cover
+    // rendering can prefer the uploaded image over the gradient.
+    // A stored 0 means "no price set" — bookPriceBdt() in
+    // src/lib/purchases.ts falls back to the tier constants then.
+    priceBdt: row.price_bdt ?? undefined,
+    coverUrl: row.cover_url ?? undefined,
+    // Batch 2: audio file path (signed server-side, never used raw),
+    // publisher link and the children's flag.
+    audioUrl: row.audio_url ?? undefined,
+    publisherId: row.publisher_id ?? undefined,
+    isChildren: row.is_children ?? undefined,
+    // Batch 3, feature 4: series membership (migration 011).
+    seriesId: row.series_id ?? undefined,
+    volumeNo: row.volume_no ?? undefined,
+  }
+}
+
+function asStringArray(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((v): v is string => typeof v === 'string')
+    : []
+}
+
+const PLAN_ORDER = [
+  'monthly',
+  'yearly',
+  'lifetime',
+  'family-monthly',
+  'family-yearly',
+  'family-lifetime',
+] as const
+type PlanId = (typeof PLAN_ORDER)[number]
+
+function mapPlanRow(row: PlanRow): Plan | null {
+  if (!(PLAN_ORDER as readonly string[]).includes(row.slug)) return null
+  const id = row.slug as PlanId
+  const price = row.price_bdt ?? 0
+  return {
+    id,
+    nameBn: row.name_bn ?? id,
+    nameEn: row.name_en ?? id,
+    price,
+    priceLabel: `৳${price.toLocaleString('en-US')}`,
+    perBn: id.endsWith('monthly') ? '/মাস' : id.endsWith('yearly') ? '/বছর' : 'একবারই',
+    perEn: id.endsWith('monthly') ? '/month' : id.endsWith('yearly') ? '/year' : 'one-time',
+    featsBn: asStringArray(row.features_bn),
+    featsEn: asStringArray(row.features_en),
+    best: id === 'yearly',
+  }
+}
+
+export async function fetchBooks(): Promise<Book[]> {
+  if (!isSupabaseConfigured()) return [...BOOKS]
+  const { data, error } = await supabase
+    .from('books')
+    .select(BOOK_COLUMNS)
+    // Feature 5 follow-up: author uploads start 'pending' and must stay
+    // hidden from the storefront until an admin approves them (the books
+    // table has a public-read policy, so the filter has to live here).
+    .eq('status', 'approved')
+    .order('trend', { ascending: false })
+  if (error) {
+    console.error('catalog: failed to load books from Supabase', error.message)
+    return []
+  }
+  return ((data ?? []) as unknown as BookRow[]).map(mapBookRow)
+}
+
+export async function fetchBookBySlug(slug: string): Promise<Book | null> {
+  if (!slug) return null
+  if (!isSupabaseConfigured()) return BOOKS.find((b) => b.id === slug) ?? null
+  const { data, error } = await supabase
+    .from('books')
+    .select(BOOK_COLUMNS)
+    .eq('slug', slug)
+    // Same storefront filter as fetchBooks: pending/rejected author
+    // uploads must not open, even by direct slug.
+    .eq('status', 'approved')
+    .maybeSingle()
+  if (error || !data) {
+    if (error) console.error('catalog: failed to load book', slug, error.message)
+    return null
+  }
+  return mapBookRow(data as unknown as BookRow)
+}
+
+export async function fetchCategories(): Promise<Category[]> {
+  if (!isSupabaseConfigured()) return [...CATEGORIES]
+  const { data, error } = await supabase
+    .from('categories')
+    .select('slug, name_bn, name_en')
+    .order('name_bn')
+  if (error) {
+    console.error('catalog: failed to load categories from Supabase', error.message)
+    return []
+  }
+  return ((data ?? []) as unknown as CategoryRow[]).map((r) => ({
+    bn: r.name_bn ?? '',
+    en: r.name_en ?? '',
+  }))
+}
+
+export async function fetchPlans(): Promise<Plan[]> {
+  if (!isSupabaseConfigured()) return [...PLANS]
+  const { data, error } = await supabase
+    .from('plans')
+    .select('slug, name_bn, name_en, price_bdt, features_bn, features_en')
+    .order('price_bdt')
+  if (error) {
+    console.error('catalog: failed to load plans from Supabase', error.message)
+    return []
+  }
+  const plans = ((data ?? []) as unknown as PlanRow[])
+    .map(mapPlanRow)
+    .filter((p): p is Plan => p !== null)
+  return plans.sort((a, b) => PLAN_ORDER.indexOf(a.id) - PLAN_ORDER.indexOf(b.id))
+}
+
+/** Same lookup as `bookById` in src/data/books.ts, but over a loaded list. */
+export function bookByIdFrom(books: Book[], id: string): Book | undefined {
+  return books.find((b) => b.id === id)
+}
+
+/** Same ranking as `relatedBooks` in src/data/books.ts, but over a loaded list. */
+export function relatedBooksFrom(books: Book[], book: Book, n = 4): Book[] {
+  const others = books.filter((b) => b.id !== book.id)
+  const sameCat = others
+    .filter((b) => b.cat === book.cat)
+    .sort((a, b) => b.trend - a.trend)
+  const rest = others
+    .filter((b) => b.cat !== book.cat)
+    .sort((a, b) => b.trend - a.trend)
+  return [...sameCat, ...rest].slice(0, n)
+}
+
+/**
+ * Ask the server for a short-lived signed URL for a book file. The
+ * `book-file-url` Edge Function looks the file path up server-side, checks
+ * the premium purchase when the book is premium, and returns only the
+ * signed URL — never a raw storage path. Returns null when the caller is
+ * not entitled to the file (or Supabase is not configured).
+ */
+export async function fetchChildrenBooks(): Promise<Book[]> {
+  const all = await fetchBooks()
+  return all.filter((b) => b.isChildren === true)
+}
+
+/** A short-lived signed URL for a book's audio file (books.audio_url),
+ *  via the same server-side premium check as requestBookFileUrl — the
+ *  book-file-url Edge Function signs the audio path only when the
+ *  caller is premium (own plan, family plan or an owned book).
+ *  Returns null when there is no audio, the user is not entitled, or
+ *  Supabase is not configured. */
+export async function requestBookAudioUrl(bookId: string): Promise<string | null> {
+  if (!bookId || !isSupabaseConfigured()) return null
+  try {
+    const { data, error } = await supabase.functions.invoke('book-file-url', {
+      body: { bookId, kind: 'audio' },
+    })
+    if (error || !data) return null
+    const url = (data as { signedUrl?: unknown }).signedUrl
+    return typeof url === 'string' && url.length > 0 ? url : null
+  } catch {
+    return null
+  }
+}
+
+export async function requestBookFileUrl(bookId: string): Promise<string | null> {
+  if (!bookId || !isSupabaseConfigured()) return null
+  try {
+    const { data, error } = await supabase.functions.invoke('book-file-url', {
+      body: { bookId },
+    })
+    if (error || !data) return null
+    const url = (data as { signedUrl?: unknown }).signedUrl
+    return typeof url === 'string' && url.length > 0 ? url : null
+  } catch {
+    return null
+  }
+}

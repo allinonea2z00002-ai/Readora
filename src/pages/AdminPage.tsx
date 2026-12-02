@@ -1,0 +1,952 @@
+import { useEffect, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
+import { Link, Navigate } from 'react-router-dom'
+import { BOOKS, PLANS, CATEGORIES } from '../data/books'
+import { useAuth } from '../contexts/AuthContext'
+import { useApp } from '../contexts/AppContext'
+import { supabase, isSupabaseConfigured } from '../lib/supabase'
+import {
+  fetchAllAuthorApplications,
+  fetchAllPayouts,
+  fetchPendingBooks,
+  markPayoutPaid,
+  reviewAuthorApplication,
+  reviewBook,
+} from '../lib/authors'
+import type { AuthorApplication, AuthorBook, PayoutRequest } from '../lib/authors'
+import { listPublishers } from '../lib/publishers'
+import type { Publisher } from '../lib/publishers'
+import { notifyPriceDrop } from '../lib/notifications'
+
+function useT() {
+  const { t } = useApp()
+  return (key: string, fallback: string): string => {
+    try {
+      const v = t(key)
+      return v && v !== key ? v : fallback
+    } catch {
+      return fallback
+    }
+  }
+}
+
+interface AdminBook {
+  slug: string
+  title: string
+  author: string
+  tier: string
+  priceBdt: number
+}
+
+interface AdminUser {
+  id: string
+  display_name: string | null
+  role: string
+  created_at: string
+}
+
+interface AdminPlan {
+  slug: string
+  name: string
+  price: number
+}
+
+interface AdminCategory {
+  id: string
+  slug: string
+  name_bn: string
+  name_en: string
+}
+
+function normalizeAdminBook(b: unknown): AdminBook | null {
+  if (!b || typeof b !== 'object') return null
+  const r = b as Record<string, unknown>
+  const slug = String(r.slug ?? r.id ?? '')
+  if (!slug) return null
+  return {
+    slug,
+    title: String(r.title ?? ''),
+    author: String(r.author ?? ''),
+    tier: String(r.tier ?? 'free'),
+    priceBdt: Number(r.priceBdt ?? r.price_bdt ?? 0) || 0,
+  }
+}
+
+function normalizeAdminPlan(p: unknown): AdminPlan | null {
+  if (!p || typeof p !== 'object') return null
+  const r = p as Record<string, unknown>
+  const slug = String(r.slug ?? r.id ?? '')
+  if (!slug) return null
+  return {
+    slug,
+    name: String(r.nameBn ?? r.name_bn ?? r.name ?? slug),
+    price: Number(r.priceBdt ?? r.price_bdt ?? r.price ?? 0) || 0,
+  }
+}
+
+const LOCAL_BOOKS: AdminBook[] = (BOOKS as unknown[])
+  .map(normalizeAdminBook)
+  .filter((b): b is AdminBook => b !== null)
+const LOCAL_PLANS: AdminPlan[] = (PLANS as unknown[])
+  .map(normalizeAdminPlan)
+  .filter((p): p is AdminPlan => p !== null)
+// Slug map matching supabase/seed.sql, keyed by the demo category name.
+const CATEGORY_SLUGS: Record<string, string> = {
+  'উপন্যাস': 'novel',
+  Fantasy: 'fantasy',
+  'ছোটগল্প': 'short-stories',
+  'রোমান্স': 'romance',
+  'Sci-Fi': 'sci-fi',
+  'ভ্রমণ': 'travel',
+  Adventure: 'adventure',
+  'কবিতা': 'poetry',
+  'থ্রিলার': 'thriller',
+  'ইতিহাস': 'history',
+  Mystery: 'mystery',
+  'সামাজিক': 'social',
+  Literary: 'literary',
+}
+
+const LOCAL_CATEGORIES: AdminCategory[] = CATEGORIES.map((c) => {
+  const slug = CATEGORY_SLUGS[c.bn] ?? c.en.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+  return { id: slug, slug, name_bn: c.bn, name_en: c.en }
+})
+
+export default function AdminPage() {
+  const { user, profile, loading } = useAuth()
+  const { theme } = useApp()
+  const tx = useT()
+  const [counts, setCounts] = useState<{ users: number | null; books: number | null; purchases: number | null; revenue: number | null }>({
+    users: null,
+    books: null,
+    purchases: null,
+    revenue: null,
+  })
+  const [books, setBooks] = useState<AdminBook[]>(LOCAL_BOOKS)
+  const [users, setUsers] = useState<AdminUser[]>([])
+  const [plans, setPlans] = useState<AdminPlan[]>(LOCAL_PLANS)
+  const [categories, setCategories] = useState<AdminCategory[]>(LOCAL_CATEGORIES)
+  // Batch 2 — publishers + per-book price drafts (price-drop alerts).
+  const [publishers, setPublishers] = useState<Publisher[]>([])
+  const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({})
+  const [pubName, setPubName] = useState('')
+  const [pubNameEn, setPubNameEn] = useState('')
+  const [pubDesc, setPubDesc] = useState('')
+  const [pubLogoFile, setPubLogoFile] = useState<File | null>(null)
+  const [addingPub, setAddingPub] = useState(false)
+  // Feature 5 — Authors: applications, pending books, payout requests.
+  const [authorApps, setAuthorApps] = useState<AuthorApplication[]>([])
+  const [pendingBooks, setPendingBooks] = useState<AuthorBook[]>([])
+  const [payouts, setPayouts] = useState<PayoutRequest[]>([])
+  const [toast, setToast] = useState<string | null>(null)
+  const [catNameBn, setCatNameBn] = useState('')
+  const [catNameEn, setCatNameEn] = useState('')
+  const [catSlug, setCatSlug] = useState('')
+  const [addingCat, setAddingCat] = useState(false)
+  const toastTimer = useRef<number | null>(null)
+
+  function showToast(msg: string) {
+    setToast(msg)
+    if (toastTimer.current) window.clearTimeout(toastTimer.current)
+    toastTimer.current = window.setTimeout(() => setToast(null), 4000)
+  }
+
+  useEffect(() => {
+    return () => {
+      if (toastTimer.current) window.clearTimeout(toastTimer.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!user || profile?.role !== 'admin' || !isSupabaseConfigured()) return
+    let alive = true
+    ;(async () => {
+      try {
+        const [usersRes, booksRes, purchRes] = await Promise.all([
+          supabase.from('profiles').select('id', { count: 'exact', head: true }),
+          supabase.from('books').select('id', { count: 'exact', head: true }),
+          supabase
+            .from('purchases')
+            .select('amount_bdt', { count: 'exact' })
+            .eq('status', 'completed'),
+        ])
+        const revenue = ((purchRes.data ?? []) as Array<{ amount_bdt: number }>).reduce(
+          (s, p) => s + (Number(p.amount_bdt) || 0),
+          0,
+        )
+        if (!alive) return
+        setCounts({
+          users: usersRes.count ?? null,
+          books: booksRes.count ?? null,
+          purchases: purchRes.count ?? null,
+          revenue,
+        })
+      } catch {
+        // Counts stay '—' when Supabase is unreachable.
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [user, profile?.role])
+
+  useEffect(() => {
+    if (!user || profile?.role !== 'admin' || !isSupabaseConfigured()) return
+    let alive = true
+    ;(async () => {
+      try {
+        const [booksRes, usersRes, plansRes, catsRes] = await Promise.all([
+          supabase.from('books').select('slug, title, author, tier, price_bdt').order('title'),
+          supabase
+            .from('profiles')
+            .select('id, display_name, role, created_at')
+            .order('created_at', { ascending: false }),
+          supabase.from('plans').select('slug, name_bn, name_en, price_bdt').order('price_bdt'),
+          supabase.from('categories').select('id, slug, name_bn, name_en').order('name_bn'),
+        ])
+        if (!alive) return
+        if (!booksRes.error && booksRes.data) {
+          const rows = (booksRes.data as unknown[])
+            .map(normalizeAdminBook)
+            .filter((b): b is AdminBook => b !== null)
+          if (rows.length > 0) setBooks(rows)
+        }
+        if (!usersRes.error && usersRes.data) {
+          setUsers(usersRes.data as AdminUser[])
+        }
+        if (!plansRes.error && plansRes.data) {
+          const rows = (plansRes.data as Array<{ slug: string; name_bn: string; name_en: string; price_bdt: number }>).map(
+            (p) => ({ slug: p.slug, name: p.name_bn || p.name_en, price: Number(p.price_bdt) || 0 }),
+          )
+          if (rows.length > 0) setPlans(rows)
+        }
+        if (!catsRes.error && catsRes.data) {
+          const rows = (catsRes.data as AdminCategory[]).filter((c) => c.slug)
+          if (rows.length > 0) setCategories(rows)
+        }
+      } catch {
+        // Local fallbacks already in state.
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [user, profile?.role])
+
+  // Batch 2 — publishers for the admin section below.
+  useEffect(() => {
+    if (!user || profile?.role !== 'admin' || !isSupabaseConfigured()) return
+    let alive = true
+    void listPublishers().then((rows) => {
+      if (alive) setPublishers(rows)
+    })
+    return () => {
+      alive = false
+    }
+  }, [user, profile?.role])
+
+  // Feature 5 — Authors: applications, pending books, payout requests.
+  useEffect(() => {
+    if (!user || profile?.role !== 'admin' || !isSupabaseConfigured()) return
+    let alive = true
+    ;(async () => {
+      try {
+        const [apps, pendBooks, pays] = await Promise.all([
+          fetchAllAuthorApplications(),
+          fetchPendingBooks(),
+          fetchAllPayouts(),
+        ])
+        if (!alive) return
+        setAuthorApps(apps)
+        setPendingBooks(pendBooks)
+        setPayouts(pays)
+      } catch {
+        // Sections stay empty when Supabase is unreachable.
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [user, profile?.role])
+
+  async function reviewAuthor(app: AuthorApplication, approve: boolean) {
+    if (!isSupabaseConfigured()) {
+      showToast(tx('demoNoSave', 'ডেমো মোড — পরিবর্তন শুধু এই স্ক্রিনেই থাকবে।'))
+      return
+    }
+    const res = await reviewAuthorApplication(app, approve)
+    if (!res.ok) {
+      showToast(res.error ?? tx('authorReviewFail', 'আবেদনটি আপডেট করা যায়নি।'))
+      return
+    }
+    setAuthorApps((prev) =>
+      prev.map((a) => (a.id === app.id ? { ...a, status: approve ? 'approved' : 'rejected' } : a)),
+    )
+    if (approve) {
+      setUsers((prev) => prev.map((u) => (u.id === app.user_id ? { ...u, role: 'author' } : u)))
+    }
+    showToast(
+      approve
+        ? tx('authorApproved', 'লেখক অনুমোদিত হয়েছেন।')
+        : tx('authorRejected', 'আবেদনটি বাতিল করা হয়েছে।'),
+    )
+  }
+
+  async function reviewPendingBook(book: AuthorBook, approve: boolean) {
+    if (!isSupabaseConfigured()) {
+      showToast(tx('demoNoSave', 'ডেমো মোড — পরিবর্তন শুধু এই স্ক্রিনেই থাকবে।'))
+      return
+    }
+    const res = await reviewBook(book.slug, approve)
+    if (!res.ok) {
+      showToast(res.error ?? tx('bookReviewFail', 'বইটি আপডেট করা যায়নি।'))
+      return
+    }
+    setPendingBooks((prev) => prev.filter((b) => b.slug !== book.slug))
+    showToast(
+      approve
+        ? tx('bookApproved', 'বইটি অনুমোদিত হয়েছে — লাইব্রেরিতে দেখা যাবে।')
+        : tx('bookRejected', 'বইটি বাতিল করা হয়েছে।'),
+    )
+  }
+
+  async function payOut(p: PayoutRequest) {
+    if (!isSupabaseConfigured()) {
+      showToast(tx('demoNoSave', 'ডেমো মোড — পরিবর্তন শুধু এই স্ক্রিনেই থাকবে।'))
+      return
+    }
+    const res = await markPayoutPaid(p.id)
+    if (!res.ok) {
+      showToast(res.error ?? tx('payoutFail', 'পেআউট আপডেট করা যায়নি।'))
+      return
+    }
+    setPayouts((prev) => prev.map((x) => (x.id === p.id ? { ...x, status: 'paid' } : x)))
+    showToast(tx('paidToast', 'পেআউট "পেইড" হিসেবে চিহ্নিত হয়েছে।'))
+  }
+
+  async function toggleTier(book: AdminBook) {
+    const next = book.tier === 'premium' ? 'free' : 'premium'
+    setBooks((prev) => prev.map((b) => (b.slug === book.slug ? { ...b, tier: next } : b)))
+    if (!isSupabaseConfigured()) {
+      showToast(tx('demoNoSave', 'ডেমো মোড — পরিবর্তন শুধু এই স্ক্রিনেই থাকবে।'))
+      return
+    }
+    const { error } = await supabase.from('books').update({ tier: next }).eq('slug', book.slug)
+    if (error) {
+      setBooks((prev) => prev.map((b) => (b.slug === book.slug ? { ...b, tier: book.tier } : b)))
+      showToast(error.message)
+    } else {
+      showToast(tx('tierSaved', 'বইয়ের টায়ার বদলানো হয়েছে।'))
+    }
+  }
+
+  // Batch 2 — save a book's edited price; a LOWER price notifies the
+  // users who wishlisted the book (notify_price_drop RPC, migration 008).
+  async function savePrice(book: AdminBook) {
+    const raw = priceDrafts[book.slug]
+    const next = raw === undefined ? book.priceBdt : Number(raw)
+    if (!Number.isFinite(next) || next < 0 || next === book.priceBdt) return
+    if (!isSupabaseConfigured()) {
+      showToast(tx('demoNoSave', 'ডেমো মোড — পরিবর্তন শুধু এই স্ক্রিনেই থাকবে।'))
+      return
+    }
+    const old = book.priceBdt
+    const rounded = Math.round(next)
+    const { error } = await supabase
+      .from('books')
+      .update({ price_bdt: rounded })
+      .eq('slug', book.slug)
+    if (error) {
+      showToast(error.message)
+      return
+    }
+    setBooks((prev) =>
+      prev.map((b) => (b.slug === book.slug ? { ...b, priceBdt: rounded } : b)),
+    )
+    setPriceDrafts((prev) => {
+      const rest = { ...prev }
+      delete rest[book.slug]
+      return rest
+    })
+    if (rounded < old) {
+      const notified = await notifyPriceDrop(book.slug, old, rounded)
+      showToast(
+        notified > 0
+          ? tx('priceDropToast', 'দাম কমার নোটিফিকেশন পাঠানো হয়েছে')
+          : tx('priceUpdated', 'দাম আপডেট হয়েছে'),
+      )
+    } else {
+      showToast(tx('priceUpdated', 'দাম আপডেট হয়েছে'))
+    }
+  }
+
+  // Batch 2 — add a publisher (logo uploads to the `covers` bucket).
+  async function addPublisher(e: FormEvent) {
+    e.preventDefault()
+    if (!pubName.trim()) return
+    if (!isSupabaseConfigured()) {
+      showToast(tx('demoNoSave', 'ডেমো মোড — পরিবর্তন শুধু এই স্ক্রিনেই থাকবে।'))
+      return
+    }
+    setAddingPub(true)
+    let logoUrl: string | null = null
+    if (pubLogoFile) {
+      const path = `publishers/${Date.now()}-${pubLogoFile.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`
+      const { error: upErr } = await supabase.storage.from('covers').upload(path, pubLogoFile)
+      if (!upErr) logoUrl = path
+    }
+    const { data, error } = await supabase
+      .from('publishers')
+      .insert({
+        name: pubName.trim(),
+        name_en: pubNameEn.trim() || null,
+        description: pubDesc.trim() || null,
+        logo_url: logoUrl,
+      })
+      .select('id, name, name_en, description, logo_url, created_at')
+      .single()
+    setAddingPub(false)
+    if (error || !data) {
+      showToast(error?.message ?? tx('pubAddFail', 'প্রকাশনী যোগ করা যায়নি।'))
+      return
+    }
+    setPublishers((prev) => [...prev, data as Publisher])
+    setPubName('')
+    setPubNameEn('')
+    setPubDesc('')
+    setPubLogoFile(null)
+    showToast(tx('pubAdded', 'প্রকাশনী যোগ হয়েছে'))
+  }
+
+  async function deletePublisher(pub: Publisher) {
+    if (!isSupabaseConfigured()) {
+      showToast(tx('demoNoSave', 'ডেমো মোড — পরিবর্তন শুধু এই স্ক্রিনেই থাকবে।'))
+      return
+    }
+    const { error } = await supabase.from('publishers').delete().eq('id', pub.id)
+    if (error) {
+      showToast(error.message)
+      return
+    }
+    setPublishers((prev) => prev.filter((p) => p.id !== pub.id))
+    showToast(tx('pubDeleted', 'প্রকাশনী মুছে ফেলা হয়েছে'))
+  }
+
+  async function toggleRole(u: AdminUser) {
+    const next = u.role === 'admin' ? 'user' : 'admin'
+    if (!isSupabaseConfigured()) {
+      showToast(tx('demoNoSave', 'ডেমো মোড — পরিবর্তন শুধু এই স্ক্রিনেই থাকবে।'))
+      return
+    }
+    const { error } = await supabase.from('profiles').update({ role: next }).eq('id', u.id)
+    if (error) {
+      showToast(error.message)
+    } else {
+      setUsers((prev) => prev.map((x) => (x.id === u.id ? { ...x, role: next } : x)))
+      showToast(tx('roleSaved', 'ব্যবহারকারীর ভূমিকা বদলানো হয়েছে।'))
+    }
+  }
+
+  async function addCategory(e: FormEvent) {
+    e.preventDefault()
+    if (!catSlug.trim() || !catNameBn.trim() || !catNameEn.trim()) {
+      showToast(tx('catFields', 'সব ঘর পূরণ করুন।'))
+      return
+    }
+    if (!isSupabaseConfigured()) {
+      showToast(tx('demoNoSave', 'ডেমো মোড — ক্যাটাগরি যোগ করা যাবে না।'))
+      return
+    }
+    setAddingCat(true)
+    const { data, error } = await supabase
+      .from('categories')
+      .insert({ slug: catSlug.trim(), name_bn: catNameBn.trim(), name_en: catNameEn.trim() })
+      .select('id, slug, name_bn, name_en')
+      .single()
+    setAddingCat(false)
+    if (error || !data) {
+      showToast(error?.message ?? tx('catAddFail', 'ক্যাটাগরি যোগ করা যায়নি।'))
+      return
+    }
+    setCategories((prev) => [...prev, data as AdminCategory])
+    setCatNameBn('')
+    setCatNameEn('')
+    setCatSlug('')
+    showToast(tx('catAdded', 'ক্যাটাগরি যোগ হয়েছে।'))
+  }
+
+  if (loading) {
+    return (
+      <div className="mx-auto max-w-5xl px-4 py-16 text-center text-mut">
+        {tx('loading', 'লোড হচ্ছে…')}
+      </div>
+    )
+  }
+  if (!user) return <Navigate to="/auth" replace />
+  if (profile?.role !== 'admin') {
+    return (
+      <div className="mx-auto max-w-5xl px-4 py-16 text-center">
+        <h1 className="font-serif text-2xl font-bold">{tx('notAdmin', 'আপনি অ্যাডমিন নন')}</h1>
+        <p className="mt-2 text-sm text-mut">
+          {tx('notAdminSub', 'এই পৃষ্ঠাটি শুধু অ্যাডমিনদের জন্য।')}
+        </p>
+        <Link to="/dashboard" className="btn btn-primary mt-6">
+          {tx('backDashboard', 'ড্যাশবোর্ডে ফিরুন')}
+        </Link>
+      </div>
+    )
+  }
+
+  const fmt = (n: number | null) => (n === null ? '—' : n.toLocaleString('bn-BD'))
+
+  // Per-theme admin layout: editorial = serif headings, warm stat tiles
+  // and tables; minimal = flat white, compact rows; library = dense
+  // tables, compact tiles; ivory = default glass cards.
+  const titleCls =
+    theme === 'minimal' || theme === 'library'
+      ? 'text-2xl font-bold sm:text-3xl'
+      : 'font-serif text-2xl font-bold sm:text-3xl'
+  const statCls =
+    theme === 'editorial'
+      ? 'rounded-2xl border border-[#e6d9ba] border-t-2 border-t-gold bg-[#fffaf0] p-4 text-center'
+      : theme === 'minimal'
+        ? 'rounded-2xl border border-line bg-white p-4 text-center'
+        : theme === 'library'
+          ? 'rounded-xl border border-line bg-white p-3 text-center'
+          : 'card p-4 text-center'
+  const tableWrapCls =
+    theme === 'editorial'
+      ? 'mt-3 overflow-x-auto rounded-xl border border-[#e6d9ba] bg-[#fffaf0]'
+      : theme === 'minimal'
+        ? 'mt-3 overflow-x-auto rounded-xl border border-line bg-white'
+        : theme === 'library'
+          ? 'mt-3 overflow-x-auto rounded-lg border border-line bg-white'
+          : 'mt-3 overflow-x-auto rounded-xl border border-line bg-glass'
+  const listCls =
+    theme === 'editorial'
+      ? 'mt-3 divide-y divide-[#e6d9ba] rounded-xl border border-[#e6d9ba] bg-[#fffaf0]'
+      : theme === 'minimal'
+        ? 'mt-3 divide-y divide-line rounded-xl border border-line bg-white'
+        : theme === 'library'
+          ? 'mt-3 divide-y divide-line rounded-lg border border-line bg-white'
+          : 'mt-3 divide-y divide-line rounded-xl border border-line bg-glass'
+
+  return (
+    <div className="mx-auto max-w-5xl px-4 py-8">
+      <h1 className={titleCls}>{tx('admin', 'অ্যাডমিন প্যানেল')}</h1>
+      <p className="mt-1 text-sm text-mut">
+        {tx('adminSub', 'বই, ব্যবহারকারী, প্ল্যান আর ক্যাটাগরি পরিচালনা করুন।')}
+        {!isSupabaseConfigured() && ` ${tx('demoMode', 'ডেমো মোড — লাইভ তথ্য নেই।')}`}
+      </p>
+
+      {toast && (
+        <div role="status" className="mt-4 rounded-lg bg-ink px-4 py-3 text-sm text-bg">
+          {toast}
+        </div>
+      )}
+
+      {/* Analytics */}
+      <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className={statCls}>
+          <div className="text-2xl font-bold text-acc">{fmt(counts.users)}</div>
+          <div className="text-xs text-mut">{tx('users', 'ব্যবহারকারী')}</div>
+        </div>
+        <div className={statCls}>
+          <div className="text-2xl font-bold text-acc">{fmt(counts.books)}</div>
+          <div className="text-xs text-mut">{tx('books', 'বই')}</div>
+        </div>
+        <div className={statCls}>
+          <div className="text-2xl font-bold text-acc">{fmt(counts.purchases)}</div>
+          <div className="text-xs text-mut">{tx('purchases', 'কেনাকাটা')}</div>
+        </div>
+        <div className={statCls}>
+          <div className="text-2xl font-bold text-acc">
+            {counts.revenue === null ? '—' : `৳${counts.revenue.toLocaleString('bn-BD')}`}
+          </div>
+          <div className="text-xs text-mut">{tx('revenue', 'মোট আয়')}</div>
+        </div>
+      </div>
+
+      {/* Books */}
+      <h2 className="mt-8 text-lg font-bold">{tx('books', 'বই')}</h2>
+      <div className={tableWrapCls}>
+        <table className="w-full min-w-[520px] text-left text-sm">
+          <thead>
+            <tr className="border-b border-line text-mut">
+              <th className="px-4 py-3 font-medium">{tx('title', 'শিরোনাম')}</th>
+              <th className="px-4 py-3 font-medium">{tx('author', 'লেখক')}</th>
+              <th className="px-4 py-3 font-medium">{tx('tier', 'টায়ার')}</th>
+              <th className="px-4 py-3 font-medium">{tx('price', 'দাম')}</th>
+              <th className="px-4 py-3 font-medium">{tx('action', 'পরিবর্তন')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {books.map((b) => (
+              <tr key={b.slug} className="border-b border-line last:border-0">
+                <td className="px-4 py-3 font-medium">{b.title}</td>
+                <td className="px-4 py-3 text-mut">{b.author}</td>
+                <td className="px-4 py-3">
+                  <span className={`chip ${b.tier === 'premium' ? 'bg-gold/15 text-gold' : ''}`}>
+                    {b.tier === 'premium' ? tx('premium', 'প্রিমিয়াম') : tx('free', 'ফ্রি')}
+                  </span>
+                </td>
+                <td className="px-4 py-3">
+                  <span className="flex items-center gap-1">
+                    <span className="text-mut">৳</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={priceDrafts[b.slug] ?? String(b.priceBdt)}
+                      onChange={(e) =>
+                        setPriceDrafts((prev) => ({ ...prev, [b.slug]: e.target.value }))
+                      }
+                      className="input w-20 !px-2 !py-1 text-sm"
+                      aria-label={tx('price', 'দাম')}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-ghost !px-2 !py-1 text-xs"
+                      onClick={() => void savePrice(b)}
+                    >
+                      {tx('shelfSave', 'সেভ করো')}
+                    </button>
+                  </span>
+                </td>
+                <td className="px-4 py-3">
+                  <button type="button" className="btn btn-ghost" onClick={() => void toggleTier(b)}>
+                    {b.tier === 'premium' ? tx('makeFree', 'ফ্রি করুন') : tx('makePremium', 'প্রিমিয়াম করুন')}
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Batch 2 — Publishers */}
+      <h2 className="mt-8 text-lg font-bold">{tx('adminPublishers', 'প্রকাশনী')}</h2>
+      {publishers.length === 0 ? (
+        <p className="mt-3 text-sm text-mut">
+          {tx('noPublishers', 'এখনো কোনো প্রকাশনী নেই।')}
+        </p>
+      ) : (
+        <div className={tableWrapCls}>
+          <table className="w-full min-w-[520px] text-left text-sm">
+            <thead>
+              <tr className="border-b border-line text-mut">
+                <th className="px-4 py-3 font-medium">{tx('pubName', 'প্রকাশনীর নাম')}</th>
+                <th className="px-4 py-3 font-medium">{tx('pubDesc', 'বিবরণ')}</th>
+                <th className="px-4 py-3 font-medium">{tx('action', 'পরিবর্তন')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {publishers.map((p) => (
+                <tr key={p.id} className="border-b border-line last:border-0">
+                  <td className="px-4 py-3 font-medium">
+                    {p.name}
+                    {p.name_en && (
+                      <div className="text-xs font-normal text-mut">{p.name_en}</div>
+                    )}
+                  </td>
+                  <td className="max-w-[220px] truncate px-4 py-3 text-mut">
+                    {p.description ?? '—'}
+                  </td>
+                  <td className="px-4 py-3">
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      onClick={() => void deletePublisher(p)}
+                    >
+                      {tx('pubDelete', 'মুছে ফেলো')}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <form onSubmit={addPublisher} className="card mt-3 space-y-2 p-4">
+        <div className="grid grid-cols-2 gap-2">
+          <input
+            className="input w-full"
+            value={pubName}
+            onChange={(e) => setPubName(e.target.value)}
+            placeholder={tx('pubName', 'প্রকাশনীর নাম')}
+          />
+          <input
+            className="input w-full"
+            value={pubNameEn}
+            onChange={(e) => setPubNameEn(e.target.value)}
+            placeholder={tx('pubNameEn', 'নাম (ইংরেজি)')}
+          />
+        </div>
+        <input
+          className="input w-full"
+          value={pubDesc}
+          onChange={(e) => setPubDesc(e.target.value)}
+          placeholder={tx('pubDesc', 'বিবরণ')}
+        />
+        <label className="block text-xs font-semibold text-mut">
+          {tx('pubLogo', 'লোগো (ছবি)')}
+          <input
+            type="file"
+            accept="image/*"
+            className="mt-1 block w-full text-sm"
+            onChange={(e) => setPubLogoFile(e.target.files?.[0] ?? null)}
+          />
+        </label>
+        <button type="submit" className="btn btn-primary w-full" disabled={addingPub}>
+          {addingPub ? tx('adding', 'যোগ হচ্ছে…') : tx('pubAdd', 'প্রকাশনী যোগ করো')}
+        </button>
+      </form>
+
+      {/* Users */}
+      <h2 className="mt-8 text-lg font-bold">{tx('users', 'ব্যবহারকারী')}</h2>
+      {users.length === 0 ? (
+        <p className="mt-3 text-sm text-mut">
+          {tx('noUsers', 'ব্যবহারকারীর তালিকা পাওয়া যায়নি।')}
+        </p>
+      ) : (
+        <div className={tableWrapCls}>
+          <table className="w-full min-w-[520px] text-left text-sm">
+            <thead>
+              <tr className="border-b border-line text-mut">
+                <th className="px-4 py-3 font-medium">{tx('name', 'নাম')}</th>
+                <th className="px-4 py-3 font-medium">{tx('role', 'ভূমিকা')}</th>
+                <th className="px-4 py-3 font-medium">{tx('joined', 'যোগদান')}</th>
+                <th className="px-4 py-3 font-medium">{tx('action', 'পরিবর্তন')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {users.map((u) => (
+                <tr key={u.id} className="border-b border-line last:border-0">
+                  <td className="px-4 py-3 font-medium">
+                    {u.display_name ?? tx('noName', 'নাম নেই')}
+                    <div className="font-mono text-xs text-mut">{u.id.slice(0, 8)}…</div>
+                  </td>
+                  <td className="px-4 py-3">
+                    <span className={`chip ${u.role === 'admin' ? 'bg-gold/15 text-gold' : ''}`}>
+                      {u.role}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 text-mut">
+                    {new Date(u.created_at).toLocaleDateString('bn-BD', {
+                      day: 'numeric',
+                      month: 'short',
+                      year: 'numeric',
+                    })}
+                  </td>
+                  <td className="px-4 py-3">
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      onClick={() => void toggleRole(u)}
+                      disabled={u.id === user.id}
+                      title={u.id === user.id ? tx('cantChangeSelf', 'নিজের ভূমিকা বদলানো যাবে না') : undefined}
+                    >
+                      {u.role === 'admin' ? tx('makeUser', 'ইউজার করুন') : tx('makeAdmin', 'অ্যাডমিন করুন')}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Feature 5 — Author applications */}
+      <h2 className="mt-8 text-lg font-bold">{tx('adminAuthors', 'লেখকের আবেদন')}</h2>
+      {authorApps.length === 0 ? (
+        <p className="mt-3 text-sm text-mut">
+          {tx('noApplications', 'কোনো লেখকের আবেদন নেই।')}
+        </p>
+      ) : (
+        <div className={tableWrapCls}>
+          <table className="w-full min-w-[520px] text-left text-sm">
+            <thead>
+              <tr className="border-b border-line text-mut">
+                <th className="px-4 py-3 font-medium">{tx('penName', 'ছদ্মনাম')}</th>
+                <th className="px-4 py-3 font-medium">{tx('sampleWork', 'নমুনা লেখা')}</th>
+                <th className="px-4 py-3 font-medium">{tx('status', 'অবস্থা')}</th>
+                <th className="px-4 py-3 font-medium">{tx('action', 'পরিবর্তন')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {authorApps.map((a) => (
+                <tr key={a.id} className="border-b border-line last:border-0">
+                  <td className="px-4 py-3 font-medium">
+                    {a.pen_name}
+                    {a.bio && <div className="max-w-[260px] truncate text-xs font-normal text-mut">{a.bio}</div>}
+                  </td>
+                  <td className="max-w-[220px] truncate px-4 py-3 text-mut">{a.sample_work ?? '—'}</td>
+                  <td className="px-4 py-3">
+                    <span className={`chip ${a.status === 'approved' ? 'bg-acc/10 text-acc' : a.status === 'rejected' ? 'bg-gold/15 text-gold' : ''}`}>
+                      {a.status === 'approved'
+                        ? tx('approved', 'অনুমোদিত')
+                        : a.status === 'rejected'
+                          ? tx('rejected', 'বাতিল')
+                          : tx('pending', 'অপেক্ষমাণ')}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3">
+                    {a.status === 'pending' && (
+                      <span className="flex gap-2">
+                        <button type="button" className="btn btn-primary" onClick={() => void reviewAuthor(a, true)}>
+                          {tx('approve', 'অনুমোদন')}
+                        </button>
+                        <button type="button" className="btn btn-ghost" onClick={() => void reviewAuthor(a, false)}>
+                          {tx('reject', 'বাতিল')}
+                        </button>
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Feature 5 — Pending author books */}
+      <h2 className="mt-8 text-lg font-bold">{tx('adminPendingBooks', 'অনুমোদনের অপেক্ষায় থাকা বই')}</h2>
+      {pendingBooks.length === 0 ? (
+        <p className="mt-3 text-sm text-mut">
+          {tx('noPendingBooks', 'অপেক্ষমাণ কোনো বই নেই।')}
+        </p>
+      ) : (
+        <div className={tableWrapCls}>
+          <table className="w-full min-w-[520px] text-left text-sm">
+            <thead>
+              <tr className="border-b border-line text-mut">
+                <th className="px-4 py-3 font-medium">{tx('title', 'শিরোনাম')}</th>
+                <th className="px-4 py-3 font-medium">{tx('author', 'লেখক')}</th>
+                <th className="px-4 py-3 font-medium">{tx('price', 'দাম')}</th>
+                <th className="px-4 py-3 font-medium">{tx('action', 'পরিবর্তন')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {pendingBooks.map((b) => (
+                <tr key={b.slug} className="border-b border-line last:border-0">
+                  <td className="px-4 py-3 font-medium">{b.title}</td>
+                  <td className="px-4 py-3 text-mut">{b.author}</td>
+                  <td className="px-4 py-3">{b.price_bdt > 0 ? `৳${b.price_bdt.toLocaleString('bn-BD')}` : '—'}</td>
+                  <td className="px-4 py-3">
+                    <span className="flex gap-2">
+                      <button type="button" className="btn btn-primary" onClick={() => void reviewPendingBook(b, true)}>
+                        {tx('approve', 'অনুমোদন')}
+                      </button>
+                      <button type="button" className="btn btn-ghost" onClick={() => void reviewPendingBook(b, false)}>
+                        {tx('reject', 'বাতিল')}
+                      </button>
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Feature 5 — Payout requests (manual) */}
+      <h2 className="mt-8 text-lg font-bold">{tx('adminPayouts', 'পেআউট অনুরোধ')}</h2>
+      {payouts.length === 0 ? (
+        <p className="mt-3 text-sm text-mut">
+          {tx('noPayoutRequests', 'কোনো পেআউট অনুরোধ নেই।')}
+        </p>
+      ) : (
+        <div className={tableWrapCls}>
+          <table className="w-full min-w-[520px] text-left text-sm">
+            <thead>
+              <tr className="border-b border-line text-mut">
+                <th className="px-4 py-3 font-medium">{tx('author', 'লেখক')}</th>
+                <th className="px-4 py-3 font-medium">{tx('amount', 'টাকা')}</th>
+                <th className="px-4 py-3 font-medium">{tx('method', 'মাধ্যম')}</th>
+                <th className="px-4 py-3 font-medium">{tx('account', 'অ্যাকাউন্ট')}</th>
+                <th className="px-4 py-3 font-medium">{tx('status', 'অবস্থা')}</th>
+                <th className="px-4 py-3 font-medium">{tx('action', 'পরিবর্তন')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {payouts.map((p) => (
+                <tr key={p.id} className="border-b border-line last:border-0">
+                  <td className="px-4 py-3 font-medium">{p.pen_name ?? p.author_id.slice(0, 8)}</td>
+                  <td className="px-4 py-3 font-semibold">৳{p.amount.toLocaleString('bn-BD')}</td>
+                  <td className="px-4 py-3 text-mut">
+                    {p.method === 'bank' ? tx('payoutBank', 'ব্যাংক') : tx('payoutBkash', 'বিকাশ')}
+                  </td>
+                  <td className="max-w-[200px] truncate px-4 py-3 text-mut">{p.account_details}</td>
+                  <td className="px-4 py-3">
+                    <span className={`chip ${p.status === 'paid' ? 'bg-acc/10 text-acc' : ''}`}>
+                      {p.status === 'paid' ? tx('paid', 'পেইড') : tx('requested', 'অনুরোধ করা হয়েছে')}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3">
+                    {p.status === 'requested' && (
+                      <button type="button" className="btn btn-gold" onClick={() => void payOut(p)}>
+                        {tx('markPaid', 'পেইড করুন')}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <div className="mt-8 grid gap-8 md:grid-cols-2">
+        {/* Plans */}
+        <div>
+          <h2 className="text-lg font-bold">{tx('plans', 'প্ল্যান')}</h2>
+          <ul className={listCls}>
+            {plans.map((p) => (
+              <li key={p.slug} className="flex items-center justify-between px-4 py-3 text-sm">
+                <span className="font-medium">{p.name}</span>
+                <span className="font-semibold text-acc">৳{p.price.toLocaleString('bn-BD')}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        {/* Categories */}
+        <div>
+          <h2 className="text-lg font-bold">{tx('categories', 'ক্যাটাগরি')}</h2>
+          <ul className={listCls}>
+            {categories.map((c) => (
+              <li key={c.id} className="flex items-center justify-between px-4 py-3 text-sm">
+                <span className="font-medium">{c.name_bn}</span>
+                <span className="text-mut">{c.name_en}</span>
+              </li>
+            ))}
+          </ul>
+          <form onSubmit={addCategory} className="card mt-3 space-y-2 p-4">
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                className="input w-full"
+                value={catNameBn}
+                onChange={(e) => setCatNameBn(e.target.value)}
+                placeholder={tx('catNameBn', 'নাম (বাংলা)')}
+              />
+              <input
+                className="input w-full"
+                value={catNameEn}
+                onChange={(e) => setCatNameEn(e.target.value)}
+                placeholder={tx('catNameEn', 'Name (English)')}
+              />
+            </div>
+            <input
+              className="input w-full"
+              value={catSlug}
+              onChange={(e) => setCatSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-'))}
+              placeholder={tx('catSlug', 'slug — যেমন: uponyas')}
+            />
+            <button type="submit" className="btn btn-primary w-full" disabled={addingCat}>
+              {addingCat ? tx('adding', 'যোগ হচ্ছে…') : tx('addCategory', 'ক্যাটাগরি যোগ করুন')}
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+  )
+}

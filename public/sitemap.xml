@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- আসল ডোমেইন বসালে নিচের সব https://readora.vercel.app ঠিকানা সেই ডোমেইন দিয়ে বদলে দিন -->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://readora.vercel.app/</loc></url>
+  <url><loc>https://readora.vercel.app/library</loc></url>
+  <url><loc>https://readora.vercel.app/premium</loc></url>
+  <url><loc>https://readora.vercel.app/auth</loc></url>
+  <url><loc>https://readora.vercel.app/dashboard</loc></url>
+  <url><loc>https://readora.vercel.app/book/nodir-dak</loc></url>
+  <url><loc>https://readora.vercel.app/book/clockwork-garden</loc></url>
+  <url><loc>https://readora.vercel.app/book/megher-shohor</loc></url>
+  <url><loc>https://readora.vercel.app/book/ondhokare-alo</loc></url>
+  <url><loc>https://readora.vercel.app/book/silent-orbit</loc></url>
+  <url><loc>https://readora.vercel.app/book/paharer-diary</loc></url>
+  <url><loc>https://readora.vercel.app/book/last-cartographer</loc></url>
+  <url><loc>https://readora.vercel.app/book/kobitar-khata</loc></url>
+  <url><loc>https://readora.vercel.app/book/rohosser-chabi</loc></url>
+  <url><loc>https://readora.vercel.app/book/paper-moons</loc></url>
+  <url><loc>https://readora.vercel.app/book/itihaser-pata</loc></url>
+  <url><loc>https://readora.vercel.app/book/ember-archive</loc></url>
+  <url><loc>https://readora.vercel.app/book/shishir-sokal</loc></url>
+  <url><loc>https://readora.vercel.app/book/stars-delta</loc></url>
+</urlset>

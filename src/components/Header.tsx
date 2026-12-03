@@ -147,12 +147,13 @@ export default function Header() {
               if (!menuOpen) void refreshProfile()
               setMenuOpen((v) => !v)
             }}
-            className={`grid h-9 w-9 place-items-center rounded-full border border-line bg-glass text-ink2 hover:bg-glass2 lg:hidden ${
-              menuOpen ? 'bg-chip' : ''
+            className={`liquid-glass liquid-btn grid h-9 w-9 place-items-center rounded-full text-ink2 lg:hidden ${
+              menuOpen ? 'liquid-btn-on' : ''
             }`}
             aria-label={t('menu')}
             aria-expanded={menuOpen}
           >
+            <span className="liquid-content grid place-items-center">
             {menuOpen ? (
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
                 <line x1="18" y1="6" x2="6" y2="18" />
@@ -165,24 +166,26 @@ export default function Header() {
                 <line x1="3" y1="18" x2="21" y2="18" />
               </svg>
             )}
+            </span>
           </button>
           <NotificationBell />
           <ThemeSwitcher />
           <button
             type="button"
             onClick={() => setLang(lang === 'bn' ? 'en' : 'bn')}
-            className="hidden rounded-full border border-line bg-glass px-3 py-1.5 text-xs font-semibold text-ink2 hover:bg-glass2 min-[400px]:block"
+            className="liquid-glass hidden rounded-full px-3 py-1.5 text-xs font-semibold text-ink2 min-[400px]:block"
             aria-label="Switch language"
           >
-            {lang === 'bn' ? 'EN' : 'বাংলা'}
+            <span className="liquid-content">{lang === 'bn' ? 'EN' : 'বাংলা'}</span>
           </button>
           <button
             type="button"
             onClick={toggleFullscreen}
-            className="hidden h-9 w-9 place-items-center rounded-full border border-line bg-glass text-ink2 hover:bg-glass2 sm:grid"
+            className="liquid-glass liquid-btn hidden h-9 w-9 place-items-center rounded-full text-ink2 sm:grid"
             aria-label={isFs ? t('exitFs') : 'Fullscreen'}
             title={isFs ? t('exitFs') : 'Fullscreen'}
           >
+            <span className="liquid-content grid place-items-center">
             {isFs ? (
               <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
@@ -192,20 +195,23 @@ export default function Header() {
                 <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
               </svg>
             )}
+            </span>
           </button>
           {canInstall && (
             <button
               type="button"
               onClick={handleInstall}
-              className="grid h-9 w-9 place-items-center rounded-full border border-line bg-glass text-ink2 hover:bg-glass2"
+              className="liquid-glass liquid-btn grid h-9 w-9 place-items-center rounded-full text-ink2"
               aria-label={t('installApp')}
               title={t('installApp')}
             >
+              <span className="liquid-content grid place-items-center">
               <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                 <polyline points="7 10 12 15 17 10" />
                 <line x1="12" y1="15" x2="12" y2="3" />
               </svg>
+              </span>
             </button>
           )}
           {user ? (
@@ -213,21 +219,21 @@ export default function Header() {
               <button
                 type="button"
                 onClick={() => setProfileOpen((v) => !v)}
-                className="grid h-9 w-9 place-items-center rounded-full bg-acc font-serif text-lg text-white"
+                className="liquid-glass liquid-btn grid h-9 w-9 place-items-center rounded-full font-serif text-lg text-acc"
                 aria-label={t('profile')}
                 aria-expanded={profileOpen}
                 aria-haspopup="menu"
               >
-                র
+                <span className="liquid-content">র</span>
               </button>
               {/* Profile dropdown — compact, right-anchored so it can
                   never overflow the viewport on a phone. */}
               {profileOpen && (
                 <div
-                  className="menu-glass absolute right-0 top-[calc(100%+8px)] z-[70] w-48 p-1.5"
-                  style={{ backdropFilter: 'blur(20px)', WebkitBackdropFilter: 'blur(20px)' }}
+                  className="liquid-glass liquid-menu absolute right-0 top-[calc(100%+8px)] z-[70] w-48 p-1.5"
                   role="menu"
                 >
+                  <div className="liquid-content">
                   <Link
                     to="/dashboard"
                     role="menuitem"
@@ -241,10 +247,11 @@ export default function Header() {
                     type="button"
                     role="menuitem"
                     onClick={handleLogout}
-                    className="menu-logout block w-full rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-red-600 hover:bg-chip"
+                    className="liquid-logout block w-full rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-red-600 hover:bg-chip"
                   >
                     {t('logOut')}
                   </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -256,18 +263,19 @@ export default function Header() {
         </div>
       </div>
       {/* Mobile menu — all desktop nav items, plus admin (admins only)
-          and log out / sign in. Floating water-drop card under the
+          and log out / sign in. Floating Liquid Glass card under the
           header bar. Stays open after tapping an item; closes via the
           X button, the backdrop tap, or Escape. */}
       {menuOpen && (
         <nav className="px-3 pb-3 pt-1 lg:hidden" aria-label={t('menu')}>
-          <div className="menu-glass px-1.5 py-1.5">
+          <div className="liquid-glass liquid-menu px-1.5 py-1.5">
+            <div className="liquid-content">
             {nav.map((item) => (
               <Link
                 key={item.to}
                 to={item.to}
                 className={`block rounded-xl border border-transparent px-3 py-2.5 text-sm font-medium ${
-                  location.pathname === item.to ? 'menu-item-active' : 'text-ink2 hover:bg-chip'
+                  location.pathname === item.to ? 'liquid-item-active' : 'text-ink2 hover:bg-chip'
                 }`}
               >
                 {item.label}
@@ -295,7 +303,7 @@ export default function Header() {
               <button
                 type="button"
                 onClick={handleLogout}
-                className="menu-logout block w-full rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-red-600 hover:bg-chip"
+                className="liquid-logout block w-full rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-red-600 hover:bg-chip"
               >
                 {t('logOut')}
               </button>
@@ -307,6 +315,7 @@ export default function Header() {
                 {t('signIn')}
               </Link>
             )}
+            </div>
           </div>
         </nav>
       )}

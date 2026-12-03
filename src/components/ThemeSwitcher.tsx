@@ -28,17 +28,19 @@ export default function ThemeSwitcher() {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="flex items-center gap-1.5 rounded-full border border-line bg-glass px-3 py-1.5 text-xs font-semibold text-ink2 hover:bg-glass2"
+        className="liquid-glass flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-ink2"
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={t('theme')}
       >
+        <span className="liquid-content flex items-center gap-1.5">
         <span
           className="h-3.5 w-3.5 rounded-full border border-line2"
           style={{ background: SWATCH[theme] ?? '#f6efe1' }}
           aria-hidden="true"
         />
         <span className="hidden sm:inline">{t('theme')}</span>
+        </span>
       </button>
       {open && (
         <div

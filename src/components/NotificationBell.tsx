@@ -148,8 +148,9 @@ export default function NotificationBell() {
         onClick={() => void toggleOpen()}
         aria-label={t('notifTitle')}
         aria-expanded={open}
-        className="relative grid h-10 w-10 place-items-center rounded-full border border-line bg-glass text-ink hover:bg-glass2"
+        className="liquid-glass liquid-btn relative grid h-10 w-10 place-items-center rounded-full text-ink"
       >
+        <span className="liquid-content grid place-items-center">
         <svg
           viewBox="0 0 24 24"
           width="20"
@@ -164,12 +165,13 @@ export default function NotificationBell() {
           <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
           <path d="M13.7 21a2 2 0 0 1-3.4 0" />
         </svg>
-        {unread > 0 && (
-          <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-red-600 px-1 text-[11px] font-bold text-white">
-            {unread > 99 ? '99+' : countLabel}
-          </span>
-        )}
+        </span>
       </button>
+      {unread > 0 && (
+        <span className="pointer-events-none absolute -right-1 -top-1 z-10 grid h-5 min-w-5 place-items-center rounded-full bg-red-600 px-1 text-[11px] font-bold text-white">
+          {unread > 99 ? '99+' : countLabel}
+        </span>
+      )}
 
       {open && (
         <div className="card absolute right-0 z-[80] mt-2 w-[min(92vw,360px)] p-2 shadow-card">

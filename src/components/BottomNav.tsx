@@ -110,15 +110,17 @@ export default function BottomNav() {
             className={({ isActive }) =>
               `flex flex-col items-center gap-0.5 py-2 text-[11px] font-medium transition-all duration-300 ease-out ${labelCls} ${
                 isActive
-                  ? `bottomnav-glass ${item.gold ? 'text-gold' : 'text-acc'}`
+                  ? `liquid-glass liquid-nav ${item.gold ? 'text-gold' : 'text-acc'}`
                   : item.gold
                     ? 'text-gold/70'
                     : 'text-mut'
               }`
             }
           >
-            <Icon kind={item.kind} />
-            {item.label}
+            <span className="liquid-content flex flex-col items-center gap-0.5">
+              <Icon kind={item.kind} />
+              {item.label}
+            </span>
           </NavLink>
         ))}
       </div>

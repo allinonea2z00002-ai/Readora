@@ -442,8 +442,8 @@ export default function AdminPage() {
   async function submitAdminUpload(e: FormEvent) {
     e.preventDefault()
     if (!user) return
-    if (!upTitle.trim() || !upAuthorName.trim() || !upDescription.trim()) {
-      showToast(tx('fillBookFields', 'শিরোনাম, লেখকের নাম আর বিবরণ — সব ঘর পূরণ করুন।'))
+    if (!upTitle.trim() || !upDescription.trim()) {
+      showToast(tx('fillTitleDesc', 'শিরোনাম আর বিবরণ — সব ঘর পূরণ করুন।'))
       return
     }
     if (!upBookFile) {
@@ -463,7 +463,7 @@ export default function AdminPage() {
     const res = await uploadAuthorBook({
       userId: user.id,
       title: upTitle,
-      authorName: upAuthorName,
+      authorName: upAuthorName.trim() || 'অজানা লেখক',
       description: upDescription,
       categorySlug: upCategorySlug,
       lang: upBookLang,
@@ -492,6 +492,7 @@ export default function AdminPage() {
       return
     }
     setUpTitle('')
+    setUpAuthorName('')
     setUpDescription('')
     setUpCategorySlug('')
     setUpPrice('')
@@ -1103,8 +1104,11 @@ export default function AdminPage() {
           className="input"
           value={upAuthorName}
           onChange={(e) => setUpAuthorName(e.target.value)}
-          placeholder={tx('authorNamePh', 'লেখকের নাম')}
+          placeholder={tx('authorNameOptionalPh', 'লেখকের নাম (ঐচ্ছিক)')}
         />
+        <p className="-mt-2 text-xs text-mut">
+          {tx('authorNameOptionalNote', 'খালি রাখলে ‘অজানা লেখক’ দেখাবে।')}
+        </p>
         <textarea
           className="input min-h-[90px] resize-y"
           value={upDescription}

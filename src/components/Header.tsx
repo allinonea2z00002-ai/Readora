@@ -234,6 +234,18 @@ export default function Header() {
                   role="menu"
                 >
                   <div className="liquid-content">
+                  {/* Signed-in identity — email + role, so it is obvious
+                      at a glance which account is active and whether
+                      the app knows this user is an admin. */}
+                  <div className="px-3 pb-1 pt-2">
+                    <p className="break-all text-xs font-medium text-ink">{user.email}</p>
+                    {profile && (
+                      <p className="mt-0.5 text-[11px] text-mut">
+                        {profile.role === 'admin' ? t('roleAdmin') : t('roleUser')}
+                      </p>
+                    )}
+                  </div>
+                  <div className="mx-2 my-1 border-t border-line" />
                   <Link
                     to="/dashboard"
                     role="menuitem"

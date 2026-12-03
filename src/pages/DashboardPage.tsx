@@ -844,6 +844,12 @@ export default function DashboardPage() {
             <div className={`${panelCls} mt-4`}>
               <h2 className="font-bold">{tx('profileSettings', 'প্রোফাইল সেটিংস')}</h2>
               <p className="mt-1 break-all text-xs text-mut">{user.email}</p>
+              {profile && (
+                <p className="mt-1 text-xs text-mut">
+                  {tx('roleLabel', 'ভূমিকা')}:{' '}
+                  {profile.role === 'admin' ? tx('roleAdmin', 'অ্যাডমিন') : tx('roleUser', 'ব্যবহারকারী')}
+                </p>
+              )}
               {profile?.role === 'admin' && (
                 <p className="mt-2">
                   <Link to="/admin" className="text-sm text-acc hover:underline">

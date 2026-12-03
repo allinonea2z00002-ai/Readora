@@ -8,7 +8,7 @@
   --bg:#f6efe1; --bg2:#efe6d2;
   --ink:#1d2b22; --ink2:#3d4f43; --mut:#75816f;
   --glass:rgba(255,255,255,.66); --glass2:rgba(255,255,255,.9);
-  --line:rgba(29,60,40,.14); --line2:rgba(29,60,40,.26);
+  --line:rgba(29,60,40,.14); --line2:rgba(29,60,40,.26); --glass-line:rgba(29,60,40,.45);
   --acc:#177a4c; --acc2:#7c5cd6; --acc-ink:#ffffff;
   --gold:#a87b1f; --gold2:#8a6414;
   --card-shadow:0 10px 26px rgba(80,64,20,.14);
@@ -24,7 +24,7 @@ html[data-theme="editorial"]{
   --bg:#f3ead6; --bg2:#eee1c6;
   --ink:#16382a; --ink2:#42584b; --mut:#7c826e;
   --glass:rgba(255,251,240,.72); --glass2:rgba(255,251,240,.95);
-  --line:rgba(22,56,42,.15); --line2:rgba(22,56,42,.3);
+  --line:rgba(22,56,42,.15); --line2:rgba(22,56,42,.3); --glass-line:rgba(22,56,42,.48);
   --acc:#14532d; --acc2:#1e7a46; --acc-ink:#ffffff;
   --gold:#a87b1f; --gold2:#8a6414;
   --card-shadow:0 10px 26px rgba(90,70,25,.16);
@@ -40,7 +40,7 @@ html[data-theme="minimal"]{
   --bg:#ffffff; --bg2:#f5f8f5;
   --ink:#0e1d13; --ink2:#3d4c42; --mut:#7e8c82;
   --glass:#ffffff; --glass2:#ffffff;
-  --line:#e2eae3; --line2:#ccd9ce;
+  --line:#e2eae3; --line2:#ccd9ce; --glass-line:#a9bfae;
   --acc:#16a34a; --acc2:#15803d; --acc-ink:#ffffff;
   --gold:#c77400; --gold2:#a35f00;
   --card-shadow:0 3px 12px rgba(18,60,32,.07);
@@ -56,7 +56,7 @@ html[data-theme="library"]{
   --bg:#f6f9f6; --bg2:#edf3ed;
   --ink:#12241a; --ink2:#41544a; --mut:#7c8b80;
   --glass:rgba(255,255,255,.88); --glass2:#ffffff;
-  --line:#dde7dd; --line2:#c3d4c4;
+  --line:#dde7dd; --line2:#c3d4c4; --glass-line:#a3b8a6;
   --acc:#12994a; --acc2:#0b7a37; --acc-ink:#ffffff;
   --gold:#c77400; --gold2:#a35f00;
   --card-shadow:0 6px 18px rgba(18,60,32,.09);
@@ -133,10 +133,15 @@ body.chrome-off .app-bottomnav { transform: translateY(110%); }
 
 /* ============ APPLE LIQUID GLASS (WWDC25) — mobile chrome ============
    The material is mostly CLEAR: the colour comes from what is behind
-   it — no coloured gradient fill, no water-drop fill.
-   - .liquid-glass: faint white fill + blur/saturate so the background
-     shows through, thin theme border, bright specular top edge
-     (inset white), soft inner glow, soft drop shadow.
+   it — no coloured gradient fill, no water-drop fill. On light
+   backgrounds the card must still be UNMISTAKABLE, so the fill is
+   milky (white .55–.72), the edge uses the strong theme-aware
+   --glass-line border, and the drop shadow is deep enough to lift
+   the card off cream/white pages. The backdrop still shows through
+   (blurred), keeping the liquid feel.
+   - .liquid-glass: milky white fill + blur/saturate so the background
+     shows through, strong theme border, bright specular top edge
+     (inset white), soft inner glow, strong drop shadow.
    - ::before = refraction layer: its own backdrop-filter (blurred
      backdrop) bent by the SVG displacement filter (#liquid-refract in
      index.html). If the SVG filter is unsupported the layer still
@@ -150,18 +155,19 @@ body.chrome-off .app-bottomnav { transform: translateY(110%); }
   isolation: isolate;
   overflow: hidden;
   background:
-    linear-gradient(180deg, rgba(255,255,255,.30), rgba(255,255,255,.07) 45%, rgba(255,255,255,.02) 80%, rgba(255,255,255,.07)),
-    rgba(255,255,255,.08);
+    linear-gradient(180deg, rgba(255,255,255,.72), rgba(255,255,255,.52) 45%, rgba(255,255,255,.44) 80%, rgba(255,255,255,.58)),
+    rgba(255,255,255,.55);
   -webkit-backdrop-filter: blur(16px) saturate(1.7);
   backdrop-filter: blur(16px) saturate(1.7);
-  border: 1px solid var(--line2);
+  border: 1px solid var(--glass-line, var(--line2));
   box-shadow:
-    inset 0 1px 0 rgba(255,255,255,.9),
-    inset 0 -1px 0 rgba(255,255,255,.28),
-    inset 1px 0 0 rgba(255,255,255,.30),
-    inset -1px 0 0 rgba(255,255,255,.30),
-    inset 0 -10px 18px rgba(29,60,40,.07),
-    0 10px 28px rgba(20,50,30,.16);
+    inset 0 1px 0 rgba(255,255,255,.95),
+    inset 0 -1px 0 rgba(255,255,255,.35),
+    inset 1px 0 0 rgba(255,255,255,.4),
+    inset -1px 0 0 rgba(255,255,255,.4),
+    inset 0 -10px 18px rgba(29,60,40,.06),
+    0 14px 34px rgba(20,50,30,.28),
+    0 2px 10px rgba(20,50,30,.16);
 }
 .liquid-glass::before {
   content: "";
@@ -181,7 +187,7 @@ body.chrome-off .app-bottomnav { transform: translateY(110%); }
   top: 0;
   height: 42%;
   border-radius: 50%;
-  background: radial-gradient(ellipse at 50% 0%, rgba(255,255,255,.55), rgba(255,255,255,0) 70%);
+  background: radial-gradient(ellipse at 50% 0%, rgba(255,255,255,.7), rgba(255,255,255,0) 70%);
   pointer-events: none;
 }
 .liquid-content {
@@ -217,15 +223,15 @@ body.chrome-off .app-bottomnav { transform: translateY(110%); }
   position: relative;
   overflow: hidden;
   background:
-    linear-gradient(180deg, rgba(255,255,255,.34), rgba(255,255,255,.06)),
-    rgba(23,122,76,.08);
+    linear-gradient(180deg, rgba(255,255,255,.62), rgba(255,255,255,.30)),
+    rgba(23,122,76,.12);
   -webkit-backdrop-filter: blur(10px) saturate(1.4);
   backdrop-filter: blur(10px) saturate(1.4);
-  border: 1px solid var(--line2);
+  border: 1px solid var(--glass-line, var(--line2));
   border-radius: 999px;
   box-shadow:
-    inset 0 1px 0 rgba(255,255,255,.85),
-    0 3px 10px rgba(20,50,30,.08);
+    inset 0 1px 0 rgba(255,255,255,.9),
+    0 4px 14px rgba(20,50,30,.14);
   font-weight: 600;
   color: var(--acc);
   transition: background .25s ease, box-shadow .25s ease;
@@ -251,8 +257,8 @@ body.chrome-off .app-bottomnav { transform: translateY(110%); }
 .liquid-btn-on {
   color: var(--acc);
   background:
-    linear-gradient(180deg, rgba(255,255,255,.38), rgba(255,255,255,.10)),
-    rgba(23,122,76,.10);
+    linear-gradient(180deg, rgba(255,255,255,.68), rgba(255,255,255,.34)),
+    rgba(23,122,76,.14);
 }
 
 /* The header bar itself reads as one liquid bar: faint top specular. */

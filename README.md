@@ -158,28 +158,25 @@ supabase functions deploy book-file-url
 
 ### ধাপ ৭ — Edge Functions-এর secrets বসান
 
-ফাংশনগুলো যাতে Supabase ও SSLCommerz-এর সাথে কথা বলতে পারে, তার জন্য secrets বসাতে হবে:
+ফাংশনগুলো যাতে SSLCommerz-এর সাথে কথা বলতে পারে, তার জন্য এই secrets গুলো বসাতে হবে:
 
 ```bash
-supabase secrets set SUPABASE_URL=https://<আপনার-প্রজেক্ট-ref>.supabase.co
-supabase secrets set SUPABASE_ANON_KEY=<আপনার-anon-public-key>
-supabase secrets set SUPABASE_SERVICE_ROLE_KEY=<আপনার-service-role-key>
 supabase secrets set SSLCOMMERZ_STORE_ID=<আপনার-store-id>
 supabase secrets set SSLCOMMERZ_STORE_PASS=<আপনার-store-password>
 supabase secrets set SSLCOMMERZ_DEMO=true
 # live-এ গেলে শুধু তখন: supabase secrets set SSLCOMMERZ_BASE_URL=https://securepay.sslcommerz.com
 ```
 
-> `SUPABASE_SERVICE_ROLE_KEY` শুধু সার্ভার-সাইডে ব্যবহার হয় — এটি কখনো ফ্রন্টএন্ড কোডে বা `VITE_` ভ্যারিয়েবলে দেবেন না। `SUPABASE_ANON_KEY` ছাড়া `verify-premium` ও `book-file-url` চলবে না — `book-file-url/index.ts` এই key দিয়েই লগইন করা ব্যবহারকারীকে চেনে (আগে README-এর এই তালিকায় এটি বাদ গিয়েছিল)।
+> ⚠️ `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` — এই তিনটি Supabase প্রতিটি Edge Function-এ নিজে থেকেই (auto-inject) বসিয়ে দেয়, এগুলো আলাদা করে set করতে হয় না। `supabase secrets set` দিয়ে বসাতে গেলে 400 এরর আসবে (`SUPABASE_` দিয়ে শুরু হওয়া নামে secret বানানো যায় না)। `SUPABASE_SERVICE_ROLE_KEY` শুধু সার্ভার-সাইডে ব্যবহার হয় — এটি কখনো ফ্রন্টএন্ড কোডে বা `VITE_` ভ্যারিয়েবলে দেবেন না।
 
 কোন ফাংশনের কোন secret লাগে:
 
 | ফাংশন | লাগবে |
 |---|---|
-| `verify-premium` | `SUPABASE_URL`, `SUPABASE_ANON_KEY` |
-| `book-file-url` | `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` |
-| `sslcommerz-init` | `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASS`, `SSLCOMMERZ_DEMO` (+ live-এ `SSLCOMMERZ_BASE_URL`; `VITE_SITE_URL` না বসালে request-এর origin ব্যবহৃত হয়) |
-| `sslcommerz-webhook` | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASS`, `SSLCOMMERZ_DEMO` (+ live-এ `SSLCOMMERZ_BASE_URL`) |
+| `verify-premium` | কিছুই না — Supabase-এর auto-injected key-ই যথেষ্ট |
+| `book-file-url` | কিছুই না — Supabase-এর auto-injected key-ই যথেষ্ট |
+| `sslcommerz-init` | `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASS`, `SSLCOMMERZ_DEMO` (+ live-এ `SSLCOMMERZ_BASE_URL`; `VITE_SITE_URL` না বসালে request-এর origin ব্যবহৃত হয়) |
+| `sslcommerz-webhook` | `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASS`, `SSLCOMMERZ_DEMO` (+ live-এ `SSLCOMMERZ_BASE_URL`) |
 
 > ⚠️ `sslcommerz-webhook`-এর JWT যাচাই **বন্ধ** রাখতে হবে — SSLCommerz সার্ভার থেকে সরাসরি ডাকে, কোনো JWT পাঠায় না; JWT চালু থাকলে প্রতিটি callback 401 হয়ে যাবে। CLI দিয়ে deploy করলে ফাংশনটির `config.toml`-এ `verify_jwt = false` বসান, আর Dashboard দিয়ে deploy করলে ফাংশনের সেটিংসে JWT verification বন্ধ করুন। অন্য তিনটি ফাংশনে JWT চালুই থাকবে (লগইন করা ব্যবহারকারীই ডাকে)।
 

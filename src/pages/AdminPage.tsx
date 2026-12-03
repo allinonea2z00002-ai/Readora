@@ -8,10 +8,13 @@ import { supabase, isSupabaseConfigured } from '../lib/supabase'
 import {
   fetchAllAuthorApplications,
   fetchAllPayouts,
+  fetchDraftBooks,
   fetchPendingBooks,
   markPayoutPaid,
   reviewAuthorApplication,
   reviewBook,
+  setBookStatus,
+  uploadAuthorBook,
 } from '../lib/authors'
 import type { AuthorApplication, AuthorBook, PayoutRequest } from '../lib/authors'
 import { listPublishers } from '../lib/publishers'
@@ -158,7 +161,7 @@ const LOCAL_CATEGORIES: AdminCategory[] = CATEGORIES.map((c) => {
 
 export default function AdminPage() {
   const { user, profile, loading } = useAuth()
-  const { theme } = useApp()
+  const { theme, lang } = useApp()
   const tx = useT()
   const [counts, setCounts] = useState<{ users: number | null; books: number | null; purchases: number | null; revenue: number | null }>({
     users: null,
@@ -198,6 +201,25 @@ export default function AdminPage() {
   const [authorApps, setAuthorApps] = useState<AuthorApplication[]>([])
   const [pendingBooks, setPendingBooks] = useState<AuthorBook[]>([])
   const [payouts, setPayouts] = useState<PayoutRequest[]>([])
+  // Admin direct upload (019): no author application, no approval step.
+  // publishNow = true inserts status 'approved' (visible immediately);
+  // false inserts status 'draft' (Admin-only until published).
+  const [drafts, setDrafts] = useState<AuthorBook[]>([])
+  const [upTitle, setUpTitle] = useState('')
+  const [upAuthorName, setUpAuthorName] = useState('')
+  const [upDescription, setUpDescription] = useState('')
+  const [upCategorySlug, setUpCategorySlug] = useState('')
+  const [upBookLang, setUpBookLang] = useState<'bn' | 'en'>('bn')
+  const [upFormat, setUpFormat] = useState<'PDF' | 'EPUB'>('PDF')
+  const [upTier, setUpTier] = useState<'free' | 'premium'>('free')
+  const [upPrice, setUpPrice] = useState('')
+  const [upPages, setUpPages] = useState('')
+  const [upBookFile, setUpBookFile] = useState<File | null>(null)
+  const [upCoverFile, setUpCoverFile] = useState<File | null>(null)
+  const [upPublishNow, setUpPublishNow] = useState(true)
+  const [upUploading, setUpUploading] = useState(false)
+  const [publishingSlug, setPublishingSlug] = useState<string | null>(null)
+  const [unpublishingSlug, setUnpublishingSlug] = useState<string | null>(null)
   // Toast with an optional action button (e.g. Trash undo — "ফিরিয়ে আনুন").
   // Plain showToast() callers are unchanged; action toasts stay up longer
   // (8 s) so the admin has time to tap the action.
@@ -338,15 +360,17 @@ export default function AdminPage() {
     let alive = true
     ;(async () => {
       try {
-        const [apps, pendBooks, pays] = await Promise.all([
+        const [apps, pendBooks, pays, draftRows] = await Promise.all([
           fetchAllAuthorApplications(),
           fetchPendingBooks(),
           fetchAllPayouts(),
+          fetchDraftBooks(),
         ])
         if (!alive) return
         setAuthorApps(apps)
         setPendingBooks(pendBooks)
         setPayouts(pays)
+        setDrafts(draftRows)
       } catch {
         // Sections stay empty when Supabase is unreachable.
       }
@@ -395,6 +419,143 @@ export default function AdminPage() {
         ? tx('bookApproved', 'বইটি অনুমোদিত হয়েছে — লাইব্রেরিতে দেখা যাবে।')
         : tx('bookRejected', 'বইটি বাতিল করা হয়েছে।'),
     )
+  }
+
+  // ---------------------------------------------------------- Admin upload
+  // Reload the approved-books table the same way the page mount does
+  // (fetchBooks filters status = 'approved'; trashed rows stay hidden).
+  async function reloadAdminBooks() {
+    if (!isSupabaseConfigured()) return
+    const liveBooks = await fetchBooks()
+    const trashedSlugs = new Set(trash.map((t) => t.slug))
+    setBooks(
+      (liveBooks as unknown[])
+        .map(normalizeAdminBook)
+        .filter((b): b is AdminBook => b !== null)
+        .filter((b) => !trashedSlugs.has(b.slug)),
+    )
+  }
+
+  // Admin direct upload: no author application, no approval step.
+  // publishNow inserts status 'approved' (live immediately); otherwise
+  // status 'draft' (Admin-only until published from the draft list).
+  async function submitAdminUpload(e: FormEvent) {
+    e.preventDefault()
+    if (!user) return
+    if (!upTitle.trim() || !upAuthorName.trim() || !upDescription.trim()) {
+      showToast(tx('fillBookFields', 'শিরোনাম, লেখকের নাম আর বিবরণ — সব ঘর পূরণ করুন।'))
+      return
+    }
+    if (!upBookFile) {
+      showToast(tx('fileRequired', 'বইয়ের PDF বা EPUB ফাইলটি বেছে নিন।'))
+      return
+    }
+    const priceNum = upTier === 'premium' ? Number(upPrice) : 0
+    if (upTier === 'premium' && !(priceNum > 0)) {
+      showToast(tx('invalidPrice', 'প্রিমিয়াম বইয়ের জন্য সঠিক দাম দিন।'))
+      return
+    }
+    if (!isSupabaseConfigured()) {
+      showToast(tx('demoNoSave', 'ডেমো মোড — বই আপলোড করা যাবে না।'))
+      return
+    }
+    setUpUploading(true)
+    const res = await uploadAuthorBook({
+      userId: user.id,
+      title: upTitle,
+      authorName: upAuthorName,
+      description: upDescription,
+      categorySlug: upCategorySlug,
+      lang: upBookLang,
+      format: upFormat,
+      tier: upTier,
+      priceBdt: priceNum,
+      pages: upPages.trim() ? Math.max(1, Math.round(Number(upPages))) || null : null,
+      file: upBookFile,
+      cover: upCoverFile,
+      status: upPublishNow ? 'approved' : 'draft',
+    })
+    setUpUploading(false)
+    if (!res.ok) {
+      // A CHECK-constraint failure on 'draft' means migration 019 has
+      // not been applied yet — publish-now still works, draft does not.
+      if (!upPublishNow && res.error && /check constraint/i.test(res.error)) {
+        showToast(
+          tx(
+            'draftNotReady',
+            'ড্রাফট সুবিধা এখনো চালু হয়নি — ডাটাবেস আপডেট (019) চালানো হয়নি। এখন "প্রকাশ করুন" দিয়ে আপলোড করুন, অথবা 019 চালিয়ে ড্রাফট ব্যবহার করুন।',
+          ),
+        )
+        return
+      }
+      showToast(res.error ?? tx('uploadFail', 'বই আপলোড করা যায়নি।'))
+      return
+    }
+    setUpTitle('')
+    setUpDescription('')
+    setUpCategorySlug('')
+    setUpPrice('')
+    setUpPages('')
+    setUpBookFile(null)
+    setUpCoverFile(null)
+    if (upPublishNow) {
+      await reloadAdminBooks()
+      showToast(tx('adminUploadPublished', 'বইটি প্রকাশ হয়েছে — লাইব্রেরিতে দেখা যাবে।'))
+    } else {
+      setDrafts(await fetchDraftBooks())
+      showToast(tx('adminUploadDraft', 'বইটি ড্রাফট হিসেবে রাখা হয়েছে — লাইব্রেরিতে দেখা যাবে না।'))
+    }
+  }
+
+  // Publish a draft: status 'draft' -> 'approved', then it shows in the
+  // books table (and the storefront) on the next reload.
+  async function publishDraft(book: AuthorBook) {
+    if (!isSupabaseConfigured()) {
+      showToast(tx('demoNoSave', 'ডেমো মোড — পরিবর্তন শুধু এই স্ক্রিনেই থাকবে।'))
+      return
+    }
+    setPublishingSlug(book.slug)
+    const res = await reviewBook(book.slug, true)
+    setPublishingSlug(null)
+    if (!res.ok) {
+      showToast(res.error ?? tx('bookReviewFail', 'বইটি আপডেট করা যায়নি।'))
+      return
+    }
+    setDrafts((prev) => prev.filter((d) => d.slug !== book.slug))
+    await reloadAdminBooks()
+    showToast(tx('draftPublished', 'বইটি প্রকাশ হয়েছে — লাইব্রেরিতে দেখা যাবে।'))
+  }
+
+  // Unpublish a live book: status 'approved' -> 'draft'. It leaves the
+  // books table (and the storefront) and appears in the draft list,
+  // where "প্রকাশ করুন" brings it back. One click — instantly
+  // reversible, so no confirm step like the Trash delete.
+  async function unpublishBookRow(book: AdminBook) {
+    if (!isSupabaseConfigured()) {
+      showToast(tx('demoNoSave', 'ডেমো মোড — পরিবর্তন শুধু এই স্ক্রিনেই থাকবে।'))
+      return
+    }
+    setUnpublishingSlug(book.slug)
+    const res = await setBookStatus(book.slug, 'draft')
+    setUnpublishingSlug(null)
+    if (!res.ok) {
+      // A CHECK-constraint failure means migration 019 has not been
+      // applied yet — 'draft' is not an allowed status until then.
+      if (res.error && /check constraint/i.test(res.error)) {
+        showToast(
+          tx(
+            'draftNotReady',
+            'ড্রাফট সুবিধা এখনো চালু হয়নি — ডাটাবেস আপডেট (019) চালানো হয়নি।',
+          ),
+        )
+        return
+      }
+      showToast(res.error ?? tx('bookReviewFail', 'বইটি আপডেট করা যায়নি।'))
+      return
+    }
+    setBooks((prev) => prev.filter((b) => b.slug !== book.slug))
+    setDrafts(await fetchDraftBooks())
+    showToast(tx('bookUnpublished', 'বইটি আনপাবলিশ হয়েছে — লাইব্রেরিতে আর দেখা যাবে না।'))
   }
 
   async function payOut(p: PayoutRequest) {
@@ -925,6 +1086,159 @@ export default function AdminPage() {
 
       {/* Books */}
       <h2 className="mt-8 text-lg font-bold">{tx('books', 'বই')}</h2>
+
+      {/* Admin direct upload — no author application, no approval step.
+          "প্রকাশ করুন" inserts status 'approved' (live immediately);
+          "ড্রাফট হিসেবে রাখুন" inserts status 'draft' (019) — visible
+          only in the draft list below until published. */}
+      <form onSubmit={submitAdminUpload} className="card mt-3 space-y-3 p-4">
+        <h3 className="text-base font-bold">{tx('adminUploadBook', 'বই আপলোড করুন')}</h3>
+        <input
+          className="input"
+          value={upTitle}
+          onChange={(e) => setUpTitle(e.target.value)}
+          placeholder={tx('bookTitlePh', 'বইয়ের শিরোনাম')}
+        />
+        <input
+          className="input"
+          value={upAuthorName}
+          onChange={(e) => setUpAuthorName(e.target.value)}
+          placeholder={tx('authorNamePh', 'লেখকের নাম')}
+        />
+        <textarea
+          className="input min-h-[90px] resize-y"
+          value={upDescription}
+          onChange={(e) => setUpDescription(e.target.value)}
+          placeholder={tx('descriptionPh', 'বই সম্পর্কে সংক্ষেপে লিখুন')}
+        />
+        <div className="grid grid-cols-2 gap-2">
+          <select
+            className="input select"
+            value={upCategorySlug}
+            onChange={(e) => setUpCategorySlug(e.target.value)}
+            aria-label={tx('category', 'ক্যাটাগরি')}
+          >
+            <option value="">{tx('category', 'ক্যাটাগরি')}</option>
+            {categories.map((c) => (
+              <option key={c.slug} value={c.slug}>
+                {lang === 'bn' ? c.name_bn : c.name_en}
+              </option>
+            ))}
+          </select>
+          <select
+            className="input select"
+            value={upBookLang}
+            onChange={(e) => setUpBookLang(e.target.value === 'en' ? 'en' : 'bn')}
+            aria-label={tx('language', 'ভাষা')}
+          >
+            <option value="bn">{tx('bnLang', 'বাংলা')}</option>
+            <option value="en">{tx('enLang', 'English')}</option>
+          </select>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <select
+            className="input select"
+            value={upFormat}
+            onChange={(e) => setUpFormat(e.target.value === 'EPUB' ? 'EPUB' : 'PDF')}
+            aria-label={tx('format', 'ফরম্যাট')}
+          >
+            <option value="PDF">PDF</option>
+            <option value="EPUB">EPUB</option>
+          </select>
+          <select
+            className="input select"
+            value={upTier}
+            onChange={(e) => setUpTier(e.target.value === 'premium' ? 'premium' : 'free')}
+            aria-label={tx('tier', 'ধরন')}
+          >
+            <option value="free">{tx('free', 'ফ্রি')}</option>
+            <option value="premium">{tx('premium', 'প্রিমিয়াম')}</option>
+          </select>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <input
+            className="input"
+            type="number"
+            min={0}
+            value={upPrice}
+            disabled={upTier !== 'premium'}
+            onChange={(e) => setUpPrice(e.target.value)}
+            placeholder={tx('pricePh', 'দাম (৳)')}
+          />
+          <input
+            className="input"
+            type="number"
+            min={1}
+            value={upPages}
+            onChange={(e) => setUpPages(e.target.value)}
+            placeholder={tx('pagesPh', 'পৃষ্ঠা সংখ্যা')}
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-sm font-semibold" htmlFor="admin-book-file">
+            {tx('bookFile', 'বইয়ের ফাইল (PDF / EPUB)')}
+          </label>
+          <input
+            id="admin-book-file"
+            className="input"
+            type="file"
+            accept=".pdf,.epub,application/pdf,application/epub+zip"
+            onChange={(e) => setUpBookFile(e.target.files?.[0] ?? null)}
+          />
+          {upBookFile && <p className="mt-1 text-xs text-mut">{upBookFile.name}</p>}
+        </div>
+        <div>
+          <label className="mb-1 block text-sm font-semibold" htmlFor="admin-cover-file">
+            {tx('coverImage', 'কভার ছবি')}
+          </label>
+          <input
+            id="admin-cover-file"
+            className="input"
+            type="file"
+            accept="image/*"
+            onChange={(e) => setUpCoverFile(e.target.files?.[0] ?? null)}
+          />
+          {upCoverFile && <p className="mt-1 text-xs text-mut">{upCoverFile.name}</p>}
+          <p className="mt-1 text-xs text-mut">
+            {tx('coverSizeNote', 'কভার ৩:৪ অনুপাতে ভালো দেখায় — ৬০০×৮০০ পিক্সেল।')}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-4 text-sm">
+          <label className="flex items-center gap-2">
+            <input
+              type="radio"
+              name="admin-publish"
+              checked={upPublishNow}
+              onChange={() => setUpPublishNow(true)}
+            />
+            {tx('publishNow', 'প্রকাশ করুন')}
+          </label>
+          <label className="flex items-center gap-2">
+            <input
+              type="radio"
+              name="admin-publish"
+              checked={!upPublishNow}
+              onChange={() => setUpPublishNow(false)}
+            />
+            {tx('keepDraft', 'ড্রাফট হিসেবে রাখুন')}
+          </label>
+        </div>
+        <p className="text-xs text-mut">
+          {upPublishNow
+            ? tx(
+                'publishNowNote',
+                'আপলোডের সঙ্গে সঙ্গে লাইব্রেরিতে দেখা যাবে — আলাদা অনুমোদন লাগবে না।',
+              )
+            : tx(
+                'draftNote',
+                'লাইব্রেরিতে দেখা যাবে না — শুধু Admin প্যানেলের ড্রাফট তালিকায় থাকবে, পরে এখান থেকে প্রকাশ করা যাবে।',
+              )}
+        </p>
+        <button type="submit" className="btn btn-primary w-full" disabled={upUploading}>
+          {upUploading ? tx('uploading', 'আপলোড হচ্ছে…') : tx('upload', 'বই আপলোড করুন')}
+        </button>
+      </form>
+
       <div className={tableWrapCls}>
         <table className="w-full min-w-[520px] text-left text-sm">
           <thead>
@@ -932,6 +1246,7 @@ export default function AdminPage() {
               <th className="px-4 py-3 font-medium">{tx('title', 'শিরোনাম')}</th>
               <th className="px-4 py-3 font-medium">{tx('author', 'লেখক')}</th>
               <th className="px-4 py-3 font-medium">{tx('tier', 'টায়ার')}</th>
+              <th className="px-4 py-3 font-medium">{tx('status', 'অবস্থা')}</th>
               <th className="px-4 py-3 font-medium">{tx('price', 'দাম')}</th>
               <th className="px-4 py-3 font-medium">{tx('action', 'পরিবর্তন')}</th>
             </tr>
@@ -945,6 +1260,9 @@ export default function AdminPage() {
                   <span className={`chip ${b.tier === 'premium' ? 'bg-gold/15 text-gold' : ''}`}>
                     {b.tier === 'premium' ? tx('premium', 'প্রিমিয়াম') : tx('free', 'ফ্রি')}
                   </span>
+                </td>
+                <td className="px-4 py-3">
+                  <span className="chip bg-acc/10 text-acc">{tx('published', 'প্রকাশিত')}</span>
                 </td>
                 <td className="px-4 py-3">
                   <span className="flex items-center gap-1">
@@ -998,6 +1316,16 @@ export default function AdminPage() {
                       </button>
                       <button
                         type="button"
+                        className="btn btn-ghost"
+                        disabled={unpublishingSlug === b.slug}
+                        onClick={() => void unpublishBookRow(b)}
+                      >
+                        {unpublishingSlug === b.slug
+                          ? tx('unpublishing', 'আনপাবলিশ হচ্ছে…')
+                          : tx('unpublish', 'আনপাবলিশ করুন')}
+                      </button>
+                      <button
+                        type="button"
                         className="btn btn-ghost text-red-600"
                         onClick={() => setConfirmDeleteSlug(b.slug)}
                       >
@@ -1011,6 +1339,61 @@ export default function AdminPage() {
           </tbody>
         </table>
       </div>
+
+      {/* Drafts — admin-uploaded books kept unpublished (019).
+          Drafts are invisible on the storefront (catalog filters
+          status = 'approved') and never enter the approval queue. */}
+      <h2 className="mt-8 text-lg font-bold">{tx('draftBooks', 'ড্রাফট বই')}</h2>
+      <p className="mt-1 text-sm text-mut">
+        {tx(
+          'draftBooksSub',
+          'ড্রাফট বই লাইব্রেরিতে দেখা যায় না — শুধু এখানে থাকে। প্রকাশ করলে সঙ্গে সঙ্গে লাইব্রেরিতে দেখা যাবে।',
+        )}
+      </p>
+      {drafts.length === 0 ? (
+        <p className="mt-3 text-sm text-mut">{tx('noDrafts', 'কোনো ড্রাফট বই নেই।')}</p>
+      ) : (
+        <div className={tableWrapCls}>
+          <table className="w-full min-w-[520px] text-left text-sm">
+            <thead>
+              <tr className="border-b border-line text-mut">
+                <th className="px-4 py-3 font-medium">{tx('title', 'শিরোনাম')}</th>
+                <th className="px-4 py-3 font-medium">{tx('author', 'লেখক')}</th>
+                <th className="px-4 py-3 font-medium">{tx('tier', 'টায়ার')}</th>
+                <th className="px-4 py-3 font-medium">{tx('action', 'পরিবর্তন')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {drafts.map((d) => (
+                <tr key={d.slug} className="border-b border-line last:border-0">
+                  <td className="px-4 py-3 font-medium">
+                    {d.title}{' '}
+                    <span className="chip bg-gold/15 text-gold">{tx('draft', 'ড্রাফট')}</span>
+                  </td>
+                  <td className="px-4 py-3 text-mut">{d.author}</td>
+                  <td className="px-4 py-3">
+                    <span className={`chip ${d.tier === 'premium' ? 'bg-gold/15 text-gold' : ''}`}>
+                      {d.tier === 'premium' ? tx('premium', 'প্রিমিয়াম') : tx('free', 'ফ্রি')}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3">
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      disabled={publishingSlug === d.slug}
+                      onClick={() => void publishDraft(d)}
+                    >
+                      {publishingSlug === d.slug
+                        ? tx('publishing', 'প্রকাশ হচ্ছে…')
+                        : tx('publish', 'প্রকাশ করুন')}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {/* Trash — soft-deleted books, auto-purged after 30 days. */}
       <h2 className="mt-8 text-lg font-bold">{tx('trash', 'ট্র্যাশ')}</h2>

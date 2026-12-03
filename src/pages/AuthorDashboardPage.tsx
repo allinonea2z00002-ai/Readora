@@ -244,9 +244,11 @@ export default function AuthorDashboardPage() {
         ? tx('approved', 'অনুমোদিত')
         : s === 'rejected'
           ? tx('rejected', 'বাতিল')
-          : tx('pending', 'অপেক্ষমাণ')
+          : s === 'draft'
+            ? tx('draft', 'ড্রাফট')
+            : tx('pending', 'অপেক্ষমাণ')
     return (
-      <span className={`chip ${s === 'approved' ? 'bg-acc/10 text-acc' : s === 'rejected' ? 'bg-gold/15 text-gold' : ''}`}>
+      <span className={`chip ${s === 'approved' ? 'bg-acc/10 text-acc' : s === 'rejected' || s === 'draft' ? 'bg-gold/15 text-gold' : ''}`}>
         {label}
       </span>
     )

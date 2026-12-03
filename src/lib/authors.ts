@@ -26,7 +26,7 @@ export const AUTHOR_COMMISSION = 0.7
 export type AuthorStatus = 'pending' | 'approved' | 'rejected'
 export type PayoutMethod = 'bkash' | 'bank'
 export type PayoutStatus = 'requested' | 'paid'
-export type BookStatus = 'pending' | 'approved' | 'rejected'
+export type BookStatus = 'pending' | 'approved' | 'rejected' | 'draft'
 
 export interface AuthorApplication {
   id: string
@@ -208,11 +208,46 @@ export async function fetchPendingBooks(): Promise<AuthorBook[]> {
   return data as AuthorBook[]
 }
 
+/**
+ * Admin draft books (019_admin_upload_draft.sql): books the admin
+ * uploaded with "ড্রাফট হিসেবে রাখুন". They are invisible on the
+ * storefront (catalog filters status = 'approved') and never enter the
+ * approval queue (that filters status = 'pending'). Publishing a draft
+ * is reviewBook(slug, true) — it just flips status to 'approved'.
+ */
+export async function fetchDraftBooks(): Promise<AuthorBook[]> {
+  if (!isSupabaseConfigured()) return []
+  const { data, error } = await supabase
+    .from('books')
+    .select('slug, title, author, tier, status, price_bdt, created_at')
+    .eq('status', 'draft')
+    .is('deleted_at', null)
+    .order('created_at', { ascending: false })
+  if (error || !data) return []
+  return data as AuthorBook[]
+}
+
 export async function reviewBook(
   slug: string,
   approve: boolean,
 ): Promise<{ ok: boolean; error?: string }> {
   const status: BookStatus = approve ? 'approved' : 'rejected'
+  const { error } = await supabase.from('books').update({ status }).eq('slug', slug)
+  if (error) return { ok: false, error: error.message }
+  return { ok: true }
+}
+
+/**
+ * Set any book status directly (admin only — the "admin write" FOR ALL
+ * policy on books covers the update). Used for Publish/Unpublish:
+ * 'approved' publishes (visible on the storefront), 'draft' unpublishes
+ * (hidden again until re-published). Setting 'draft' needs migration
+ * 019 — without it the CHECK constraint rejects the update.
+ */
+export async function setBookStatus(
+  slug: string,
+  status: BookStatus,
+): Promise<{ ok: boolean; error?: string }> {
   const { error } = await supabase.from('books').update({ status }).eq('slug', slug)
   if (error) return { ok: false, error: error.message }
   return { ok: true }
@@ -274,14 +309,24 @@ export interface UploadBookInput {
   pages: number | null
   file: File
   cover: File | null
+  /**
+   * Row status to insert. Authors always upload 'pending' (admin
+   * approval needed). The admin upload passes 'approved' (publish now)
+   * or 'draft' (019_admin_upload_draft.sql adds 'draft' to the books
+   * status CHECK — without that migration a draft insert fails with a
+   * check-constraint error and the caller must tell the admin to run 019).
+   */
+  status?: BookStatus
 }
 
 /**
- * Upload a book file (+ optional cover) and insert the book row with
- * status = 'pending'. The book stays invisible on the storefront until an
- * admin approves it (catalog.ts must filter status = 'approved' — see the
- * integration patch spec). On insert failure the uploaded objects are
- * removed again on a best-effort basis.
+ * Upload a book file (+ optional cover) and insert the book row.
+ * Authors upload with status = 'pending' and stay invisible on the
+ * storefront until an admin approves them (catalog.ts filters
+ * status = 'approved'). The admin upload passes 'approved' to publish
+ * immediately or 'draft' to keep the book hidden until published from
+ * the Admin panel. On insert failure the uploaded objects are removed
+ * again on a best-effort basis.
  */
 export async function uploadAuthorBook(
   input: UploadBookInput,
@@ -344,7 +389,7 @@ export async function uploadAuthorBook(
       file_path: filePath,
       cover_url: coverUrl,
       author_id: input.userId,
-      status: 'pending',
+      status: input.status ?? 'pending',
     })
     .select('slug')
     .single()

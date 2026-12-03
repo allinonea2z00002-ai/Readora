@@ -31,10 +31,10 @@ export default function Header() {
     return () => window.removeEventListener('scroll', onScroll)
   }, [menuOpen, profileOpen])
 
-  // Close the mobile menu and the profile dropdown on navigation
-  // and on Escape.
+  // The mobile menu stays open when the user taps an item and navigates
+  // — it closes only via the X button, the backdrop tap, or Escape.
+  // (The profile dropdown still closes on selection, as before.)
   useEffect(() => {
-    setMenuOpen(false)
     setProfileOpen(false)
   }, [location.pathname])
 
@@ -250,7 +250,9 @@ export default function Header() {
         </div>
       </div>
       {/* Mobile menu — all desktop nav items, plus admin (admins only)
-          and log out / sign in. Floating glass card under the header bar. */}
+          and log out / sign in. Floating water-drop card under the
+          header bar. Stays open after tapping an item; closes via the
+          X button, the backdrop tap, or Escape. */}
       {menuOpen && (
         <nav className="px-3 pb-3 pt-1 lg:hidden" aria-label={t('menu')}>
           <div className="menu-glass px-1.5 py-1.5">
@@ -258,7 +260,6 @@ export default function Header() {
               <Link
                 key={item.to}
                 to={item.to}
-                onClick={() => setMenuOpen(false)}
                 className={`block rounded-xl border border-transparent px-3 py-2.5 text-sm font-medium ${
                   location.pathname === item.to ? 'menu-item-active' : 'text-ink2 hover:bg-chip'
                 }`}
@@ -269,7 +270,6 @@ export default function Header() {
             {profile?.role === 'admin' && (
               <Link
                 to="/admin"
-                onClick={() => setMenuOpen(false)}
                 className="block rounded-xl border border-transparent px-3 py-2.5 text-sm font-semibold text-ink2 hover:bg-chip"
               >
                 {t('adminPanel')}
@@ -279,7 +279,6 @@ export default function Header() {
               type="button"
               onClick={() => {
                 setLang(lang === 'bn' ? 'en' : 'bn')
-                setMenuOpen(false)
               }}
               className="block w-full rounded-xl border border-transparent px-3 py-2.5 text-left text-sm font-medium text-ink2 hover:bg-chip min-[400px]:hidden"
             >
@@ -297,7 +296,6 @@ export default function Header() {
             ) : (
               <Link
                 to="/auth"
-                onClick={() => setMenuOpen(false)}
                 className="block rounded-xl border border-transparent px-3 py-2.5 text-sm font-semibold text-ink2 hover:bg-chip"
               >
                 {t('signIn')}

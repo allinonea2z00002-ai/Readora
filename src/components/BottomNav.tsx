@@ -77,7 +77,11 @@ export default function BottomNav() {
   const home: NavItem = { to: '/', label: t('home'), kind: 'home' }
   const books: NavItem = { to: '/library', label: t('booksNav'), kind: 'books' }
   const premium: NavItem = { to: '/premium', label: t('premium'), kind: 'premium', gold: true }
-  const bookmarks: NavItem = { to: '/dashboard', label: t('bookmarks'), kind: 'bookmarks' }
+  // Bookmarks tab has its own destination: /shelves holds the user's
+  // saved books ("পরে পড়বো", "প্রিয় বই" + custom shelves). It used
+  // to point at /dashboard like the profile tab, so two tabs looked
+  // active at once on the dashboard.
+  const bookmarks: NavItem = { to: '/shelves', label: t('bookmarks'), kind: 'bookmarks' }
   const profile: NavItem = { to: user ? '/dashboard' : '/auth', label: t('profile'), kind: 'profile' }
 
   // Per-theme item sets (mirrors the demo):
@@ -104,7 +108,7 @@ export default function BottomNav() {
             to={item.to}
             end={item.to === '/'}
             className={({ isActive }) =>
-              `flex flex-col items-center gap-0.5 py-2 text-[11px] font-medium ${labelCls} ${
+              `flex flex-col items-center gap-0.5 py-2 text-[11px] font-medium transition-all duration-300 ease-out ${labelCls} ${
                 isActive
                   ? `bottomnav-glass ${item.gold ? 'text-gold' : 'text-acc'}`
                   : item.gold

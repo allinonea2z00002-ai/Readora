@@ -131,39 +131,94 @@ body.chrome-off .app-bottomnav { transform: translateY(-110%); opacity: 0; point
 body.chrome-off .app-bottomnav { transform: translateY(110%); }
 .app-bottomnav { transition: transform .38s cubic-bezier(.4, 0, .2, 1), opacity .3s; }
 
-/* Glass active state for the mobile bottom nav — only the selected tab
-   gets a frosted-glass pill (theme tokens keep it working in all 4 themes). */
+/* Water-drop premium look for the mobile bottom nav — the selected tab
+   is a glossy droplet: soft accent gradient, bright gloss highlight
+   on top, soft shadow, smooth spring scale. Clearly visible on purpose
+   (theme tokens keep it working in all 4 themes). */
 .bottomnav-glass {
-  background: var(--glass);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
+  position: relative;
+  overflow: hidden;
+  background:
+    linear-gradient(180deg, rgba(255,255,255,.65), rgba(255,255,255,.12) 42%, rgba(255,255,255,0) 72%),
+    linear-gradient(180deg, var(--glass2), var(--glass));
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  backdrop-filter: blur(18px) saturate(1.4);
   border: 1px solid var(--line2);
-  border-radius: 14px;
-  box-shadow: 0 6px 16px rgba(20, 50, 30, .10);
+  border-radius: 22px 22px 22px 22px / 28px 28px 18px 18px;
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.8),
+    inset 0 -8px 14px rgba(23,122,76,.16),
+    0 10px 22px rgba(20,50,30,.20);
   margin: 4px 6px;
   padding-top: 6px;
   padding-bottom: 6px;
+  transform: scale(1.06);
+  transition: transform .3s cubic-bezier(.34,1.56,.64,1), box-shadow .3s ease, background .3s ease;
+}
+.bottomnav-glass::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 18%;
+  width: 64%;
+  height: 38%;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(255,255,255,.9), rgba(255,255,255,0) 70%);
+  pointer-events: none;
 }
 
-/* Glass card for the mobile slide-down menu and its rows. */
+/* Water-drop card for the mobile slide-down menu and the profile
+   dropdown — glossy top sheen, droplet corners, soft deep shadow,
+   smooth spring entrance. */
 .menu-glass {
-  background: var(--glass2);
-  -webkit-backdrop-filter: blur(20px);
-  backdrop-filter: blur(20px);
+  position: relative;
+  overflow: hidden;
+  background:
+    linear-gradient(180deg, rgba(255,255,255,.6), rgba(255,255,255,.1) 40%, rgba(255,255,255,0) 78%),
+    var(--glass2);
+  -webkit-backdrop-filter: blur(22px) saturate(1.5);
+  backdrop-filter: blur(22px) saturate(1.5);
   border: 1px solid var(--line2);
-  border-radius: 18px;
-  box-shadow: 0 14px 34px rgba(20, 50, 30, .16);
+  border-radius: 24px 24px 24px 24px / 30px 30px 20px 20px;
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.85),
+    inset 0 -10px 18px rgba(23,122,76,.10),
+    0 18px 40px rgba(20,50,30,.24);
+  animation: menu-drop .3s cubic-bezier(.34,1.56,.64,1) both;
+}
+.menu-glass::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 8%;
+  right: 8%;
+  height: 22px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(255,255,255,.75), rgba(255,255,255,0) 70%);
+  pointer-events: none;
+}
+@keyframes menu-drop {
+  from { opacity: 0; transform: translateY(-8px) scale(.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 .menu-item-active {
-  background: var(--chip);
+  background:
+    linear-gradient(180deg, rgba(255,255,255,.7), rgba(255,255,255,.18)),
+    var(--chip);
   border: 1px solid var(--line);
-  box-shadow: inset 3px 0 0 var(--acc);
+  border-radius: 999px;
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.85),
+    inset 3px 0 0 var(--acc),
+    0 4px 10px rgba(20,50,30,.10);
   font-weight: 600;
   color: var(--ink);
+  transition: background .25s ease, box-shadow .25s ease;
 }
 .menu-logout {
   background: rgba(220, 38, 38, .07);
   border: 1px solid rgba(220, 38, 38, .16);
+  transition: background-color .2s ease;
 }
 
 /* Reader surface */

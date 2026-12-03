@@ -74,10 +74,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setIsPremium(false)
         return
       }
-      const [p, prem] = await Promise.all([fetchProfile(u.id), fetchPremium()])
+      // Profile first: the menu's Admin item (and the profile name)
+      // depend on it. Never let the premium check delay it — the
+      // verify-premium Edge Function may not be deployed, and on a
+      // slow network that call can stall for a long time, leaving
+      // profile null and the Admin Panel hidden.
+      const p = await fetchProfile(u.id)
       if (!alive) return
       setProfile(p)
-      setIsPremium(prem)
+      // Premium resolves independently, afterwards.
+      void fetchPremium().then((prem) => {
+        if (alive) setIsPremium(prem)
+      })
     }
 
     supabase.auth
@@ -152,9 +160,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   async function refreshProfile(): Promise<void> {
     if (!user || !isSupabaseConfigured()) return
-    const [p, prem] = await Promise.all([fetchProfile(user.id), fetchPremium()])
+    // Same rule as loadForUser: set the profile as soon as it
+    // resolves; the premium check must never block it.
+    const p = await fetchProfile(user.id)
     setProfile(p)
-    setIsPremium(prem)
+    void fetchPremium().then((prem) => setIsPremium(prem))
   }
 
   const value: AuthContextValue = {

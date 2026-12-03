@@ -9,7 +9,7 @@ import ThemeSwitcher from './ThemeSwitcher'
 
 export default function Header() {
   const { t, lang, setLang, theme, toast } = useApp()
-  const { user, profile, signOut } = useAuth()
+  const { user, profile, signOut, refreshProfile } = useAuth()
   const { canInstall, dismissed, promptInstall, dismiss } = usePWAInstall()
   const [hidden, setHidden] = useState(false)
   const [isFs, setIsFs] = useState(false)
@@ -140,7 +140,13 @@ export default function Header() {
               row still fits at 360px. */}
           <button
             type="button"
-            onClick={() => setMenuOpen((v) => !v)}
+            onClick={() => {
+              // Refresh the profile (and its role) when the menu
+              // opens, so the Admin item is fresh even for an old
+              // session. The menu itself opens immediately.
+              if (!menuOpen) void refreshProfile()
+              setMenuOpen((v) => !v)
+            }}
             className={`grid h-9 w-9 place-items-center rounded-full border border-line bg-glass text-ink2 hover:bg-glass2 lg:hidden ${
               menuOpen ? 'bg-chip' : ''
             }`}

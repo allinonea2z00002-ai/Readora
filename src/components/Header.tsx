@@ -14,6 +14,7 @@ export default function Header() {
   const [hidden, setHidden] = useState(false)
   const [isFs, setIsFs] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [profileOpen, setProfileOpen] = useState(false)
   const location = useLocation()
   const navigate = useNavigate()
 
@@ -21,27 +22,33 @@ export default function Header() {
     let lastY = window.scrollY
     const onScroll = () => {
       const y = window.scrollY
-      // Keep the header visible while the mobile menu is open.
-      setHidden(!menuOpen && y > 80 && y > lastY)
+      // Keep the header visible while the mobile menu or the
+      // profile dropdown is open.
+      setHidden(!menuOpen && !profileOpen && y > 80 && y > lastY)
       lastY = y
     }
     window.addEventListener('scroll', onScroll, { passive: true })
     return () => window.removeEventListener('scroll', onScroll)
-  }, [menuOpen])
+  }, [menuOpen, profileOpen])
 
-  // Close the mobile menu on navigation and on Escape.
+  // Close the mobile menu and the profile dropdown on navigation
+  // and on Escape.
   useEffect(() => {
     setMenuOpen(false)
+    setProfileOpen(false)
   }, [location.pathname])
 
   useEffect(() => {
-    if (!menuOpen) return
+    if (!menuOpen && !profileOpen) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMenuOpen(false)
+      if (e.key === 'Escape') {
+        setMenuOpen(false)
+        setProfileOpen(false)
+      }
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [menuOpen])
+  }, [menuOpen, profileOpen])
 
   useEffect(() => {
     const onChange = () => setIsFs(Boolean(document.fullscreenElement))
@@ -64,6 +71,7 @@ export default function Header() {
 
   const handleLogout = async () => {
     setMenuOpen(false)
+    setProfileOpen(false)
     await signOut()
     navigate('/')
   }
@@ -193,14 +201,44 @@ export default function Header() {
             </button>
           )}
           {user ? (
-            <button
-              type="button"
-              onClick={() => navigate('/dashboard')}
-              className="grid h-9 w-9 place-items-center rounded-full bg-acc font-serif text-lg text-white"
-              aria-label={t('profile')}
-            >
-              র
-            </button>
+            <div className="relative flex-none">
+              <button
+                type="button"
+                onClick={() => setProfileOpen((v) => !v)}
+                className="grid h-9 w-9 place-items-center rounded-full bg-acc font-serif text-lg text-white"
+                aria-label={t('profile')}
+                aria-expanded={profileOpen}
+                aria-haspopup="menu"
+              >
+                র
+              </button>
+              {/* Profile dropdown — compact, right-anchored so it can
+                  never overflow the viewport on a phone. */}
+              {profileOpen && (
+                <div
+                  className="absolute right-0 top-[calc(100%+8px)] z-[70] w-48 rounded-2xl border border-line p-1.5 shadow-xl"
+                  style={{ background: 'var(--hdr)' }}
+                  role="menu"
+                >
+                  <Link
+                    to="/dashboard"
+                    role="menuitem"
+                    onClick={() => setProfileOpen(false)}
+                    className="block rounded-xl px-3 py-2.5 text-sm font-medium text-ink2 hover:bg-chip"
+                  >
+                    {t('dashboard')}
+                  </Link>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleLogout}
+                    className="block w-full rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-red-600 hover:bg-chip"
+                  >
+                    {t('logOut')}
+                  </button>
+                </div>
+              )}
+            </div>
           ) : (
             <Link to="/auth" className="btn-primary !px-4 !py-2 text-sm">
               {t('signIn')}
@@ -268,13 +306,20 @@ export default function Header() {
         </nav>
       )}
       </header>
-      {/* Backdrop — tap outside the menu to close it. */}
-      {menuOpen && (
+      {/* Backdrop — tap outside the menu / profile dropdown to close it.
+          The profile dropdown also exists on desktop, so when it is open
+          the backdrop covers all sizes (transparent, no dimming). */}
+      {(menuOpen || profileOpen) && (
         <button
           type="button"
           aria-label={t('menu')}
-          onClick={() => setMenuOpen(false)}
-          className="fixed inset-0 z-[55] cursor-default bg-black/30 lg:hidden"
+          onClick={() => {
+            setMenuOpen(false)
+            setProfileOpen(false)
+          }}
+          className={`fixed inset-0 z-[55] cursor-default ${
+            profileOpen ? 'bg-transparent' : 'bg-black/30 lg:hidden'
+          }`}
         />
       )}
       {/* PWA install banner — mounted from the Header so it appears on every page. */}

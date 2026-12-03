@@ -141,7 +141,9 @@ export default function Header() {
           <button
             type="button"
             onClick={() => setMenuOpen((v) => !v)}
-            className="grid h-9 w-9 place-items-center rounded-full border border-line bg-glass text-ink2 hover:bg-glass2 lg:hidden"
+            className={`grid h-9 w-9 place-items-center rounded-full border border-line bg-glass text-ink2 hover:bg-glass2 lg:hidden ${
+              menuOpen ? 'bg-chip' : ''
+            }`}
             aria-label={t('menu')}
             aria-expanded={menuOpen}
           >
@@ -216,23 +218,24 @@ export default function Header() {
                   never overflow the viewport on a phone. */}
               {profileOpen && (
                 <div
-                  className="absolute right-0 top-[calc(100%+8px)] z-[70] w-48 rounded-2xl border border-line p-1.5 shadow-xl"
-                  style={{ background: 'var(--hdr)' }}
+                  className="menu-glass absolute right-0 top-[calc(100%+8px)] z-[70] w-48 p-1.5"
+                  style={{ backdropFilter: 'blur(20px)', WebkitBackdropFilter: 'blur(20px)' }}
                   role="menu"
                 >
                   <Link
                     to="/dashboard"
                     role="menuitem"
                     onClick={() => setProfileOpen(false)}
-                    className="block rounded-xl px-3 py-2.5 text-sm font-medium text-ink2 hover:bg-chip"
+                    className="block rounded-xl border border-transparent px-3 py-2.5 text-sm font-medium text-ink2 hover:bg-chip"
                   >
                     {t('dashboard')}
                   </Link>
+                  <div className="mx-2 my-1 border-t border-line" />
                   <button
                     type="button"
                     role="menuitem"
                     onClick={handleLogout}
-                    className="block w-full rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-red-600 hover:bg-chip"
+                    className="menu-logout block w-full rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-red-600 hover:bg-chip"
                   >
                     {t('logOut')}
                   </button>
@@ -247,62 +250,60 @@ export default function Header() {
         </div>
       </div>
       {/* Mobile menu — all desktop nav items, plus admin (admins only)
-          and log out / sign in. Slide-down panel under the header bar. */}
+          and log out / sign in. Floating glass card under the header bar. */}
       {menuOpen && (
-        <nav
-          className="border-t border-line px-3 py-2 lg:hidden"
-          style={{ background: 'var(--hdr)' }}
-          aria-label={t('menu')}
-        >
-          {nav.map((item) => (
-            <Link
-              key={item.to}
-              to={item.to}
-              onClick={() => setMenuOpen(false)}
-              className={`block rounded-xl px-3 py-2.5 text-sm font-medium ${
-                location.pathname === item.to ? 'bg-chip text-ink' : 'text-ink2 hover:bg-chip'
-              }`}
-            >
-              {item.label}
-            </Link>
-          ))}
-          {profile?.role === 'admin' && (
-            <Link
-              to="/admin"
-              onClick={() => setMenuOpen(false)}
-              className="block rounded-xl px-3 py-2.5 text-sm font-medium text-ink2 hover:bg-chip"
-            >
-              {t('adminPanel')}
-            </Link>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              setLang(lang === 'bn' ? 'en' : 'bn')
-              setMenuOpen(false)
-            }}
-            className="block w-full rounded-xl px-3 py-2.5 text-left text-sm font-medium text-ink2 hover:bg-chip min-[400px]:hidden"
-          >
-            {lang === 'bn' ? 'English' : 'বাংলা'}
-          </button>
-          <div className="my-1 border-t border-line" />
-          {user ? (
+        <nav className="px-3 pb-3 pt-1 lg:hidden" aria-label={t('menu')}>
+          <div className="menu-glass px-1.5 py-1.5">
+            {nav.map((item) => (
+              <Link
+                key={item.to}
+                to={item.to}
+                onClick={() => setMenuOpen(false)}
+                className={`block rounded-xl border border-transparent px-3 py-2.5 text-sm font-medium ${
+                  location.pathname === item.to ? 'menu-item-active' : 'text-ink2 hover:bg-chip'
+                }`}
+              >
+                {item.label}
+              </Link>
+            ))}
+            {profile?.role === 'admin' && (
+              <Link
+                to="/admin"
+                onClick={() => setMenuOpen(false)}
+                className="block rounded-xl border border-transparent px-3 py-2.5 text-sm font-semibold text-ink2 hover:bg-chip"
+              >
+                {t('adminPanel')}
+              </Link>
+            )}
             <button
               type="button"
-              onClick={handleLogout}
-              className="block w-full rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-red-600 hover:bg-chip"
+              onClick={() => {
+                setLang(lang === 'bn' ? 'en' : 'bn')
+                setMenuOpen(false)
+              }}
+              className="block w-full rounded-xl border border-transparent px-3 py-2.5 text-left text-sm font-medium text-ink2 hover:bg-chip min-[400px]:hidden"
             >
-              {t('logOut')}
+              {lang === 'bn' ? 'English' : 'বাংলা'}
             </button>
-          ) : (
-            <Link
-              to="/auth"
-              onClick={() => setMenuOpen(false)}
-              className="block rounded-xl px-3 py-2.5 text-sm font-semibold text-ink2 hover:bg-chip"
-            >
-              {t('signIn')}
-            </Link>
-          )}
+            <div className="mx-2 my-1.5 border-t border-line" />
+            {user ? (
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="menu-logout block w-full rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-red-600 hover:bg-chip"
+              >
+                {t('logOut')}
+              </button>
+            ) : (
+              <Link
+                to="/auth"
+                onClick={() => setMenuOpen(false)}
+                className="block rounded-xl border border-transparent px-3 py-2.5 text-sm font-semibold text-ink2 hover:bg-chip"
+              >
+                {t('signIn')}
+              </Link>
+            )}
+          </div>
         </nav>
       )}
       </header>

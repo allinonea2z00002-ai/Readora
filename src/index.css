@@ -131,6 +131,41 @@ body.chrome-off .app-bottomnav { transform: translateY(-110%); opacity: 0; point
 body.chrome-off .app-bottomnav { transform: translateY(110%); }
 .app-bottomnav { transition: transform .38s cubic-bezier(.4, 0, .2, 1), opacity .3s; }
 
+/* Glass active state for the mobile bottom nav — only the selected tab
+   gets a frosted-glass pill (theme tokens keep it working in all 4 themes). */
+.bottomnav-glass {
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  border: 1px solid var(--line2);
+  border-radius: 14px;
+  box-shadow: 0 6px 16px rgba(20, 50, 30, .10);
+  margin: 4px 6px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+/* Glass card for the mobile slide-down menu and its rows. */
+.menu-glass {
+  background: var(--glass2);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  border: 1px solid var(--line2);
+  border-radius: 18px;
+  box-shadow: 0 14px 34px rgba(20, 50, 30, .16);
+}
+.menu-item-active {
+  background: var(--chip);
+  border: 1px solid var(--line);
+  box-shadow: inset 3px 0 0 var(--acc);
+  font-weight: 600;
+  color: var(--ink);
+}
+.menu-logout {
+  background: rgba(220, 38, 38, .07);
+  border: 1px solid rgba(220, 38, 38, .16);
+}
+
 /* Reader surface */
 .reader-surface { background: var(--reader-bg); color: var(--reader-ink); }
 

@@ -105,7 +105,11 @@ export default function BottomNav() {
             end={item.to === '/'}
             className={({ isActive }) =>
               `flex flex-col items-center gap-0.5 py-2 text-[11px] font-medium ${labelCls} ${
-                isActive ? (item.gold ? 'text-gold' : 'text-acc') : item.gold ? 'text-gold/70' : 'text-mut'
+                isActive
+                  ? `bottomnav-glass ${item.gold ? 'text-gold' : 'text-acc'}`
+                  : item.gold
+                    ? 'text-gold/70'
+                    : 'text-mut'
               }`
             }
           >

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { BOOKS } from '../data/books'
 import type { Book } from '../data/books'
-import { fetchBooks, bookByIdFrom, requestBookAudioUrl } from '../lib/catalog'
+import { fetchBooksResult, bookByIdFrom, requestBookAudioUrl } from '../lib/catalog'
 import { isSupabaseConfigured } from '../lib/supabase'
 import { useApp } from '../contexts/AppContext'
 import { useAuth } from '../contexts/AuthContext'
@@ -19,7 +19,11 @@ import StatCard from '../components/StatCard'
 import EmptyState from '../components/EmptyState'
 import { BookIcon, EditorialArt, FlameIcon, MinimalArt, StarIcon, UsersIcon } from '../components/ThemeArt'
 
-const WEEK = [30, 45, 25, 60, 40, 75, 55]
+const DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat']
+
+function dayKeyLocal(d: Date): string {
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`
+}
 
 type Tier = 'all' | 'free' | 'premium'
 type Format = 'all' | 'PDF' | 'EPUB'
@@ -46,6 +50,10 @@ export default function HomePage() {
     isSupabaseConfigured() ? [] : [...BOOKS],
   )
   const [loading, setLoading] = useState(isSupabaseConfigured())
+  // C7: a failed catalog load shows a distinct error state, not a
+  // silently empty store.
+  const [catalogError, setCatalogError] = useState<string | null>(null)
+  const [loadAttempt, setLoadAttempt] = useState(0)
   // Batch 2 — "তোমার জন্য" recommendations (rule-based similarity
   // scoring, NOT a real AI model) + children's books.
   const [recs, setRecs] = useState<Book[]>([])
@@ -53,15 +61,21 @@ export default function HomePage() {
   useEffect(() => {
     if (!isSupabaseConfigured()) return
     let alive = true
-    void fetchBooks().then((b) => {
+    void fetchBooksResult().then(({ books: b, error }) => {
       if (!alive) return
-      setBooks(b)
+      if (error) {
+        setCatalogError(error)
+        setBooks([])
+      } else {
+        setCatalogError(null)
+        setBooks(b)
+      }
       setLoading(false)
     })
     return () => {
       alive = false
     }
-  }, [])
+  }, [loadAttempt])
 
   const cats = useMemo(() => {
     const seen = new Set<string>()
@@ -149,10 +163,62 @@ export default function HomePage() {
       .slice(0, 3)
   }, [books])
 
-  const weekTotal = WEEK.reduce((a, b) => a + b, 0)
+  // B7 — weekly stats come from REAL reading data, never hardcoded
+  // numbers. Minutes per day = pages read (current pct x page count,
+  // MINUTES_PER_PAGE per page) attributed to the day of the book's
+  // latest recorded activity — the same honest last-touch attribution
+  // src/lib/readingStats.ts documents. No progress yet means all
+  // zeroes: the chart shows 0, it never invents 330 minutes. The
+  // streak counts consecutive days with any recorded activity.
+  const weekData = useMemo(() => {
+    const minutes = new Array<number>(7).fill(0)
+    const labels: string[] = []
+    const today = new Date()
+    today.setHours(0, 0, 0, 0)
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(today)
+      d.setDate(d.getDate() - i)
+      labels.push(t(DAY_KEYS[d.getDay()]))
+    }
+    const all = getAllProgress()
+    for (const [id, p] of Object.entries(all)) {
+      const book = bookByIdFrom(books, id)
+      if (!book || !(book.pages > 0) || !p.ts) continue
+      const d = new Date(p.ts)
+      d.setHours(0, 0, 0, 0)
+      const diff = Math.round((today.getTime() - d.getTime()) / 86400000)
+      if (diff >= 0 && diff < 7) {
+        minutes[6 - diff] += Math.round(
+          (Number(p.pct) || 0) * book.pages * MINUTES_PER_PAGE,
+        )
+      }
+    }
+    return {
+      minutes,
+      labels,
+      total: minutes.reduce((a, b) => a + b, 0),
+      max: Math.max(1, ...minutes),
+    }
+  }, [books, t])
+
+  const streakDays = useMemo(() => {
+    const days = new Set(
+      Object.values(getAllProgress())
+        .filter((p) => p.ts)
+        .map((p) => dayKeyLocal(new Date(p.ts as number))),
+    )
+    let n = 0
+    const d = new Date()
+    if (!days.has(dayKeyLocal(d))) d.setDate(d.getDate() - 1)
+    while (days.has(dayKeyLocal(d))) {
+      n += 1
+      d.setDate(d.getDate() - 1)
+    }
+    return n
+  }, [])
+
   const finished = Object.values(getAllProgress()).filter((p) => p.pct >= 0.98).length
-  const maxWk = Math.max(...WEEK)
-  const days = ['sat', 'sun', 'mon', 'tue', 'wed', 'thu', 'fri'].map((k) => t(k))
+  const days = weekData.labels
 
   const selectCls =
     'w-full rounded-xl border border-line bg-input px-3 py-2 text-sm text-ink outline-none focus:border-acc'
@@ -251,12 +317,14 @@ export default function HomePage() {
             </span>
             <div className="min-w-0 flex-1">
               <h3>{t('streakTitle')}</h3>
-              <div className="days text-acc">{t('streakDays')}</div>
+              <div className="days text-acc">
+                {lang === 'bn' ? bnDigits(streakDays) : streakDays} {t('day')}
+              </div>
               <p className="m-0 text-xs text-mut">{t('streakKeep')}</p>
             </div>
             <div className="sbars" aria-hidden="true">
-              {WEEK.map((v, i) => (
-                <i key={i} style={{ height: Math.max(7, Math.round((v / maxWk) * 36)) }} />
+              {weekData.minutes.map((v, i) => (
+                <i key={i} style={{ height: Math.max(7, Math.round((v / weekData.max) * 36)) }} />
               ))}
             </div>
             <button type="button" className="btn-primary !px-4 !py-2 text-sm" onClick={() => navigate('/library')}>
@@ -370,6 +438,28 @@ export default function HomePage() {
   // synchronously from the hardcoded list, so this state is new.
   if (loading) {
     return <div className="py-16 text-center text-mut">{t('loading')}</div>
+  }
+
+  // C7: the catalog failed to load — say so and offer a retry instead
+  // of showing an empty store as if there were no books.
+  if (catalogError && books.length === 0) {
+    return (
+      <div className="py-16 text-center">
+        <p className="text-sm font-medium text-red-600">
+          বইয়ের তালিকা লোড হয়নি — ইন্টারনেট দেখে আবার চেষ্টা করুন।
+        </p>
+        <button
+          type="button"
+          className="btn btn-primary mt-4"
+          onClick={() => {
+            setLoading(true)
+            setLoadAttempt((a) => a + 1)
+          }}
+        >
+          আবার চেষ্টা করুন
+        </button>
+      </div>
+    )
   }
 
   const rowTitle = theme === 'editorial' ? t('popular') : theme === 'minimal' ? t('bestBooks') : t('featured')
@@ -590,8 +680,11 @@ export default function HomePage() {
         <>
           <SectionHeader title={t('yourStats')} />
           <div className="grid grid-cols-3 gap-3">
-            <StatCard label={t('thisWeek')} value={formatMinutes(weekTotal, lang)} />
-            <StatCard label={t('streak')} value={lang === 'bn' ? `৬ ${t('day')}` : `6 ${t('day')}`} />
+            <StatCard label={t('thisWeek')} value={formatMinutes(weekData.total, lang)} />
+            <StatCard
+              label={t('streak')}
+              value={`${lang === 'bn' ? bnDigits(streakDays) : streakDays} ${t('day')}`}
+            />
             <StatCard label={t('finished')} value={lang === 'bn' ? bnDigits(finished) : String(finished)} />
           </div>
           <div className="card mt-3 p-4">
@@ -600,12 +693,12 @@ export default function HomePage() {
               <span>{days.join(' · ')}</span>
             </div>
             <div className="flex items-end gap-2" aria-hidden="true">
-              {WEEK.map((v, i) => (
+              {weekData.minutes.map((v, i) => (
                 <div key={i} className="flex flex-1 flex-col items-center gap-1">
                   <b className="text-xs text-ink2">{lang === 'bn' ? bnDigits(v) : v}</b>
                   <div
                     className="w-full max-w-8 rounded-t bg-acc"
-                    style={{ height: Math.max(5, Math.round((v / maxWk) * 64)) }}
+                    style={{ height: Math.max(5, Math.round((v / weekData.max) * 64)) }}
                   />
                   <span className="text-[11px] text-mut">{days[i]}</span>
                 </div>

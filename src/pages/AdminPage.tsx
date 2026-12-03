@@ -16,6 +16,7 @@ import {
 import type { AuthorApplication, AuthorBook, PayoutRequest } from '../lib/authors'
 import { listPublishers } from '../lib/publishers'
 import type { Publisher } from '../lib/publishers'
+import { fetchBooks } from '../lib/catalog'
 import { notifyPriceDrop } from '../lib/notifications'
 import { extractCharacters, extractCharactersFromText } from '../lib/characterAuto'
 import type { AutoCharacterCandidate } from '../lib/characterAuto'
@@ -130,7 +131,14 @@ export default function AdminPage() {
     purchases: null,
     revenue: null,
   })
-  const [books, setBooks] = useState<AdminBook[]>(LOCAL_BOOKS)
+  // Audit A5: the book list comes from the live DB via fetchBooks()
+  // (like the storefront) whenever Supabase is configured — the
+  // hardcoded demo list is only the offline fallback while
+  // unconfigured. Showing demo books as admin data hid real books
+  // and made price/tier edits land on the wrong rows.
+  const [books, setBooks] = useState<AdminBook[]>(() =>
+    isSupabaseConfigured() ? [] : LOCAL_BOOKS,
+  )
   const [users, setUsers] = useState<AdminUser[]>([])
   const [plans, setPlans] = useState<AdminPlan[]>(LOCAL_PLANS)
   const [categories, setCategories] = useState<AdminCategory[]>(LOCAL_CATEGORIES)
@@ -212,8 +220,8 @@ export default function AdminPage() {
     let alive = true
     ;(async () => {
       try {
-        const [booksRes, usersRes, plansRes, catsRes] = await Promise.all([
-          supabase.from('books').select('slug, title, author, tier, price_bdt').order('title'),
+        const [liveBooks, usersRes, plansRes, catsRes] = await Promise.all([
+          fetchBooks(),
           supabase
             .from('profiles')
             .select('id, display_name, role, created_at')
@@ -222,12 +230,15 @@ export default function AdminPage() {
           supabase.from('categories').select('id, slug, name_bn, name_en').order('name_bn'),
         ])
         if (!alive) return
-        if (!booksRes.error && booksRes.data) {
-          const rows = (booksRes.data as unknown[])
+        // Real DB list (audit A5) — replaces the list wholesale, even
+        // when empty, so demo books never masquerade as live data.
+        // fetchBooks() filters status='approved'; pending author
+        // uploads stay visible in their own section below.
+        setBooks(
+          (liveBooks as unknown[])
             .map(normalizeAdminBook)
-            .filter((b): b is AdminBook => b !== null)
-          if (rows.length > 0) setBooks(rows)
-        }
+            .filter((b): b is AdminBook => b !== null),
+        )
         if (!usersRes.error && usersRes.data) {
           setUsers(usersRes.data as AdminUser[])
         }
@@ -494,6 +505,14 @@ export default function AdminPage() {
   }
 
   // Batch 2 — add a publisher (logo uploads to the `covers` bucket).
+  // Audit B16: the old path `publishers/<file>` matched NO storage
+  // insert policy, so every upload failed — and the error was swallowed
+  // (`if (!upErr) logoUrl = path`), creating the publisher with no
+  // logo and no message. The only covers insert policy is "authors
+  // upload covers" (006_authors.sql): author-covers/<own uid>/...,
+  // which admins satisfy via is_admin(). So publisher logos go under
+  // that folder, and an upload failure now aborts with the real error
+  // instead of silently dropping the logo.
   async function addPublisher(e: FormEvent) {
     e.preventDefault()
     if (!pubName.trim()) return
@@ -501,12 +520,18 @@ export default function AdminPage() {
       showToast(tx('demoNoSave', 'ডেমো মোড — পরিবর্তন শুধু এই স্ক্রিনেই থাকবে।'))
       return
     }
+    if (!user) return
     setAddingPub(true)
     let logoUrl: string | null = null
     if (pubLogoFile) {
-      const path = `publishers/${Date.now()}-${pubLogoFile.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`
+      const path = `author-covers/${user.id}/publishers-${Date.now()}-${pubLogoFile.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`
       const { error: upErr } = await supabase.storage.from('covers').upload(path, pubLogoFile)
-      if (!upErr) logoUrl = path
+      if (upErr) {
+        setAddingPub(false)
+        showToast(`লোগো আপলোড হয়নি: ${upErr.message}`)
+        return
+      }
+      logoUrl = path
     }
     const { data, error } = await supabase
       .from('publishers')
@@ -545,8 +570,18 @@ export default function AdminPage() {
     showToast(tx('pubDeleted', 'প্রকাশনী মুছে ফেলা হয়েছে'))
   }
 
+  // Audit C5: role changes need a confirm — one tap used to demote
+  // an admin (or promote a stranger) with no way back.
   async function toggleRole(u: AdminUser) {
     const next = u.role === 'admin' ? 'user' : 'admin'
+    const name = u.display_name?.trim() || u.id.slice(0, 8)
+    const ok =
+      next === 'admin'
+        ? window.confirm(`"${name}"-কে অ্যাডমিন করা হবে — নিশ্চিত?`)
+        : window.confirm(
+            `"${name}"-কে অ্যাডমিন থেকে ইউজার করা হবে — তিনি আর অ্যাডমিন প্যানেল খুলতে পারবেন না। নিশ্চিত?`,
+          )
+    if (!ok) return
     if (!isSupabaseConfigured()) {
       showToast(tx('demoNoSave', 'ডেমো মোড — পরিবর্তন শুধু এই স্ক্রিনেই থাকবে।'))
       return

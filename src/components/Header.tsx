@@ -98,13 +98,19 @@ export default function Header() {
           : { background: 'linear-gradient(140deg, var(--acc), var(--acc2))', boxShadow: '0 6px 16px rgba(0,0,0,.3)' }
   const wordmarkCls = theme === 'minimal' || theme === 'library' ? 'text-xl font-bold tracking-wide' : 'font-serif text-xl tracking-wide'
 
+  // Avatar initial: first letter of the display name (or the email
+  // when no name is set), so the two accounts no longer look
+  // identical; falls back to "র" when neither is available.
+  const avatarLetter =
+    profile?.display_name?.trim().charAt(0) || user?.email?.trim().charAt(0) || 'র'
+
   return (
     <>
       <header
         className={`app-header fixed inset-x-0 top-0 z-[60] border-b border-line ${hidden ? 'hide' : ''}`}
         style={{ background: 'var(--hdr)', backdropFilter: 'blur(18px)', WebkitBackdropFilter: 'blur(18px)' }}
       >
-      <div className="mx-auto flex max-w-[1120px] items-center gap-2.5 px-3 py-2 sm:px-3.5">
+      <div className="mx-auto flex max-w-[1120px] items-center gap-2 px-2.5 py-2 min-[400px]:gap-2.5 min-[400px]:px-3 sm:px-3.5">
         <Link to="/" className="flex flex-none items-center gap-2.5">
           <span
             className={`grid h-9 w-9 flex-none place-items-center rounded-[11px] text-xl text-white ${theme === 'minimal' || theme === 'library' ? 'font-bold' : 'font-serif'}`}
@@ -112,7 +118,9 @@ export default function Header() {
           >
             র
           </span>
-          <span className="leading-none">
+          {/* Wordmark hides below 400px (the "র" tile stays as the
+              logo) so the logged-out header fits at 360px. */}
+          <span className="hidden leading-none min-[400px]:block">
             <b className={wordmarkCls}>READORA</b>
             <small className="mt-0.5 hidden text-[9.5px] font-semibold tracking-[2.5px] text-mut min-[400px]:block">
               রিডোরা · DIGITAL LIBRARY
@@ -224,7 +232,15 @@ export default function Header() {
                 aria-expanded={profileOpen}
                 aria-haspopup="menu"
               >
-                <span className="liquid-content">র</span>
+                {profile?.avatar_url ? (
+                  <img
+                    src={profile.avatar_url}
+                    alt=""
+                    className="liquid-content h-full w-full rounded-full object-cover"
+                  />
+                ) : (
+                  <span className="liquid-content">{avatarLetter}</span>
+                )}
               </button>
               {/* Profile dropdown — compact, right-anchored so it can
                   never overflow the viewport on a phone. */}
@@ -296,7 +312,9 @@ export default function Header() {
             {profile?.role === 'admin' && (
               <Link
                 to="/admin"
-                className="block rounded-xl border border-transparent px-3 py-2.5 text-sm font-semibold text-ink2 hover:bg-chip"
+                className={`block rounded-xl border border-transparent px-3 py-2.5 text-sm font-semibold ${
+                  location.pathname === '/admin' ? 'liquid-item-active' : 'text-ink2 hover:bg-chip'
+                }`}
               >
                 {t('adminPanel')}
               </Link>
@@ -333,8 +351,10 @@ export default function Header() {
       )}
       </header>
       {/* Backdrop — tap outside the menu / profile dropdown to close it.
-          The profile dropdown also exists on desktop, so when it is open
-          the backdrop covers all sizes (transparent, no dimming). */}
+          The profile dropdown also exists on desktop, so when only it
+          is open the backdrop covers all sizes (transparent, no
+          dimming). The dim stays whenever the menu is open, even if
+          the profile dropdown is open at the same time. */}
       {(menuOpen || profileOpen) && (
         <button
           type="button"
@@ -344,7 +364,7 @@ export default function Header() {
             setProfileOpen(false)
           }}
           className={`fixed inset-0 z-[55] cursor-default ${
-            profileOpen ? 'bg-transparent' : 'bg-black/30 lg:hidden'
+            menuOpen ? 'bg-black/30 lg:hidden' : 'bg-transparent'
           }`}
         />
       )}

@@ -10,7 +10,7 @@ const SWATCH: Record<string, string> = {
 }
 
 export default function ThemeSwitcher() {
-  const { t, theme, setTheme } = useApp()
+  const { t, lang, theme, setTheme } = useApp()
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
 
@@ -19,8 +19,15 @@ export default function ThemeSwitcher() {
     const onClick = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
     }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false)
+    }
     document.addEventListener('mousedown', onClick)
-    return () => document.removeEventListener('mousedown', onClick)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onClick)
+      document.removeEventListener('keydown', onKey)
+    }
   }, [open ])
 
   return (
@@ -28,7 +35,7 @@ export default function ThemeSwitcher() {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="liquid-glass flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-ink2"
+        className="liquid-glass flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-ink2 max-[399px]:px-2"
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={t('theme')}
@@ -67,8 +74,8 @@ export default function ThemeSwitcher() {
                 aria-hidden="true"
               />
               <span className="min-w-0 flex-1">
-                <span className="block truncate">{th.nameEn}</span>
-                <span className="block truncate text-xs text-mut">{th.descEn}</span>
+                <span className="block truncate">{lang === 'bn' ? th.nameBn : th.nameEn}</span>
+                <span className="block truncate text-xs text-mut">{lang === 'bn' ? th.descBn : th.descEn}</span>
               </span>
               {theme === th.id && <span aria-hidden="true">✓</span>}
             </button>

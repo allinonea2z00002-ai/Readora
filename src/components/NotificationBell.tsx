@@ -148,7 +148,7 @@ export default function NotificationBell() {
         onClick={() => void toggleOpen()}
         aria-label={t('notifTitle')}
         aria-expanded={open}
-        className="liquid-glass liquid-btn relative grid h-10 w-10 place-items-center rounded-full text-ink"
+        className="liquid-glass liquid-btn relative grid h-9 w-9 place-items-center rounded-full text-ink"
       >
         <span className="liquid-content grid place-items-center">
         <svg

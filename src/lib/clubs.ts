@@ -15,7 +15,7 @@
 
 import { BOOKS } from '../data/books'
 import { isSupabaseConfigured, supabase } from './supabase'
-import { resolveBookUuid } from './reviews'
+import { fetchDisplayNames, resolveBookUuid } from './reviews'
 
 export interface ClubSummary {
   id: string
@@ -271,15 +271,25 @@ export async function fetchClub(
     return null
   }
   const row = clubRes.data as unknown as ClubRow
-  const members = ((membersRes.data ?? []) as unknown as MemberRow[]).map((m) => ({
+  // Names the profiles join could not see (profiles select is
+  // own-or-admin, so other members/discussers came back "অজানা" —
+  // audit B8) are filled in via the public_profile_min() RPC.
+  const memberRows = (membersRes.data ?? []) as unknown as MemberRow[]
+  const discussionRows = (discussionsRes.data ?? []) as unknown as DiscussionRow[]
+  const unknownIds = [
+    ...memberRows.filter((m) => !profileName(m.profiles)).map((m) => m.user_id),
+    ...discussionRows.filter((d) => !profileName(d.profiles)).map((d) => d.user_id),
+  ]
+  const rpcNames = await fetchDisplayNames(unknownIds)
+  const members = memberRows.map((m) => ({
     userId: m.user_id,
-    displayName: profileName(m.profiles) || anonName,
+    displayName: profileName(m.profiles) || rpcNames.get(m.user_id) || anonName,
     joinedAt: m.joined_at,
   }))
-  const discussions = ((discussionsRes.data ?? []) as unknown as DiscussionRow[]).map((d) => ({
+  const discussions = discussionRows.map((d) => ({
     id: d.id,
     userId: d.user_id,
-    userName: profileName(d.profiles) || anonName,
+    userName: profileName(d.profiles) || rpcNames.get(d.user_id) || anonName,
     message: d.message,
     createdAt: d.created_at,
     mine: myId !== null && d.user_id === myId,
@@ -382,11 +392,16 @@ export async function postDiscussion(
     return { discussion: null, error: 'save-failed' }
   }
   const row = data as unknown as DiscussionRow
+  // The poster's own row usually resolves via the profiles join; fall
+  // back to the RPC (audit B8) so the new message never shows "অজানা".
+  const rpcNames = profileName(row.profiles)
+    ? undefined
+    : await fetchDisplayNames([row.user_id])
   return {
     discussion: {
       id: row.id,
       userId: row.user_id,
-      userName: profileName(row.profiles) || anonName,
+      userName: profileName(row.profiles) || rpcNames?.get(row.user_id) || anonName,
       message: row.message,
       createdAt: row.created_at,
       mine: true,

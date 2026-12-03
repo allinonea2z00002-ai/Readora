@@ -15,6 +15,7 @@
 // deleted (deleteShelf refuses them).
 
 import { supabase, isSupabaseConfigured } from './supabase'
+import { enqueuePendingOp } from './store'
 
 export interface Shelf {
   id: string
@@ -89,6 +90,86 @@ function mapShelfRow(row: ShelfRow): Shelf {
   }
 }
 
+/**
+ * B12 — low-level cloud pushes. Each returns false (never throws) when
+ * the row could not be written, so callers can queue it for retry and
+ * the pending-queue flush in sync.ts can reuse them without
+ * re-queueing. Local storage is untouched here — callers write it
+ * first.
+ */
+export async function pushShelf(shelf: Shelf): Promise<boolean> {
+  if (!isSupabaseConfigured()) return false
+  try {
+    const { error } = await supabase.from('shelves').upsert(
+      {
+        id: shelf.id,
+        user_id: shelf.user_id,
+        name: shelf.name,
+        is_system: shelf.is_system,
+      },
+      { onConflict: 'id' },
+    )
+    return !error
+  } catch {
+    return false
+  }
+}
+
+export async function pushShelfRename(
+  userId: string,
+  shelfId: string,
+  name: string,
+): Promise<boolean> {
+  if (!isSupabaseConfigured()) return false
+  try {
+    const { error } = await supabase
+      .from('shelves')
+      .update({ name })
+      .eq('id', shelfId)
+      .eq('user_id', userId)
+    return !error
+  } catch {
+    return false
+  }
+}
+
+export async function pushShelfDelete(shelfId: string): Promise<boolean> {
+  if (!isSupabaseConfigured()) return false
+  try {
+    const { error } = await supabase.from('shelves').delete().eq('id', shelfId)
+    return !error
+  } catch {
+    return false
+  }
+}
+
+export async function pushShelfBookAdd(shelfId: string, bookId: string): Promise<boolean> {
+  if (!isSupabaseConfigured()) return false
+  try {
+    const { error } = await supabase.from('shelf_books').upsert(
+      { shelf_id: shelfId, book_id: bookId },
+      { onConflict: 'shelf_id,book_id' },
+    )
+    return !error
+  } catch {
+    return false
+  }
+}
+
+export async function pushShelfBookRemove(shelfId: string, bookId: string): Promise<boolean> {
+  if (!isSupabaseConfigured()) return false
+  try {
+    const { error } = await supabase
+      .from('shelf_books')
+      .delete()
+      .eq('shelf_id', shelfId)
+      .eq('book_id', bookId)
+    return !error
+  } catch {
+    return false
+  }
+}
+
 async function ensureSystemShelves(userId: string): Promise<void> {
   const existing = readLocal<Shelf>(SHELVES_KEY).filter(
     (s) => s.user_id === userId && s.is_system,
@@ -106,18 +187,11 @@ async function ensureSystemShelves(userId: string): Promise<void> {
   }))
   writeLocal(SHELVES_KEY, [...readLocal<Shelf>(SHELVES_KEY), ...created])
   if (canSync(userId)) {
-    try {
-      await supabase.from('shelves').upsert(
-        created.map((s) => ({
-          id: s.id,
-          user_id: s.user_id,
-          name: s.name,
-          is_system: true,
-        })),
-        { onConflict: 'id' },
-      )
-    } catch {
-      /* local copy is the source of truth until the next sync */
+    for (const s of created) {
+      // B12: a failed cloud write is queued for retry, not lost.
+      if (!(await pushShelf(s))) {
+        enqueuePendingOp('shelf', userId, { shelf: s }, `shelf:${s.id}`)
+      }
     }
   }
 }
@@ -165,18 +239,9 @@ export async function createShelf(
   }
   writeLocal(SHELVES_KEY, [...readLocal<Shelf>(SHELVES_KEY), shelf])
   if (canSync(userId)) {
-    try {
-      await supabase.from('shelves').upsert(
-        {
-          id: shelf.id,
-          user_id: shelf.user_id,
-          name: shelf.name,
-          is_system: false,
-        },
-        { onConflict: 'id' },
-      )
-    } catch {
-      /* local copy is the source of truth */
+    // B12: a failed cloud write is queued for retry, not lost.
+    if (!(await pushShelf(shelf))) {
+      enqueuePendingOp('shelf', userId, { shelf }, `shelf:${shelf.id}`)
     }
   }
   return shelf
@@ -202,14 +267,14 @@ export async function renameShelf(
     shelves.map((s) => (s.id === shelfId ? { ...s, name: clean.slice(0, 60) } : s)),
   )
   if (canSync(userId)) {
-    try {
-      await supabase
-        .from('shelves')
-        .update({ name: clean.slice(0, 60) })
-        .eq('id', shelfId)
-        .eq('user_id', userId)
-    } catch {
-      /* local rename already applied */
+    // B12: a failed cloud write is queued for retry, not lost.
+    if (!(await pushShelfRename(userId, shelfId, clean.slice(0, 60)))) {
+      enqueuePendingOp(
+        'shelf-rename',
+        userId,
+        { id: shelfId, name: clean.slice(0, 60) },
+        `shelf-rename:${shelfId}`,
+      )
     }
   }
   return true
@@ -231,13 +296,14 @@ export async function addToShelf(
     writeLocal(SHELF_BOOKS_KEY, [...local, row])
   }
   if (canSync(userId)) {
-    try {
-      await supabase.from('shelf_books').upsert(
-        { shelf_id: shelfId, book_id: bookId },
-        { onConflict: 'shelf_id,book_id' },
+    // B12: a failed cloud write is queued for retry, not lost.
+    if (!(await pushShelfBookAdd(shelfId, bookId))) {
+      enqueuePendingOp(
+        'shelf-book-add',
+        userId,
+        { shelfId, bookId },
+        `shelf-book-add:${shelfId}:${bookId}`,
       )
-    } catch {
-      /* local copy already applied */
     }
   }
   return true
@@ -256,14 +322,14 @@ export async function removeFromShelf(
     ),
   )
   if (canSync(userId)) {
-    try {
-      await supabase
-        .from('shelf_books')
-        .delete()
-        .eq('shelf_id', shelfId)
-        .eq('book_id', bookId)
-    } catch {
-      /* local delete already applied */
+    // B12: a failed cloud write is queued for retry, not lost.
+    if (!(await pushShelfBookRemove(shelfId, bookId))) {
+      enqueuePendingOp(
+        'shelf-book-remove',
+        userId,
+        { shelfId, bookId },
+        `shelf-book-remove:${shelfId}:${bookId}`,
+      )
     }
   }
   return true
@@ -355,10 +421,9 @@ export async function deleteShelf(
     readLocal<ShelfBook>(SHELF_BOOKS_KEY).filter((r) => r.shelf_id !== shelfId),
   )
   if (canSync(userId)) {
-    try {
-      await supabase.from('shelves').delete().eq('id', shelfId)
-    } catch {
-      /* local delete already applied */
+    // B12: a failed cloud delete is queued for retry, not lost.
+    if (!(await pushShelfDelete(shelfId))) {
+      enqueuePendingOp('shelf-delete', userId, { id: shelfId }, `shelf-delete:${shelfId}`)
     }
   }
   return true

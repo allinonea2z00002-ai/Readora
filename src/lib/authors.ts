@@ -138,23 +138,58 @@ export async function fetchAllAuthorApplications(): Promise<AuthorApplication[]>
  * Approve or reject an application. Approving ALSO sets
  * profiles.role = 'author' so the user can upload books; rejecting leaves
  * their role untouched (they may re-apply).
+ *
+ * ORDERING (audit A3): the profiles role change runs FIRST and the
+ * authors status is only marked 'approved' after it succeeds. The old
+ * order (status first, role second) left a half-approved state — the
+ * application showed approved while the user never became an author —
+ * whenever the role update failed (e.g. no admin-update policy on
+ * profiles, audit A2). If the role update fails, this returns an error
+ * and the application stays 'pending', so the admin can retry after
+ * the policy is fixed. If the status update then fails (rare), the
+ * role is rolled back to what it was before, best-effort, and an
+ * error is returned — never a silent half-approval.
  */
 export async function reviewAuthorApplication(
   app: AuthorApplication,
   approve: boolean,
 ): Promise<{ ok: boolean; error?: string }> {
-  const status: AuthorStatus = approve ? 'approved' : 'rejected'
-  const { error } = await supabase
+  if (!approve) {
+    const { error } = await supabase
+      .from('authors')
+      .update({ status: 'rejected' })
+      .eq('id', app.id)
+    if (error) return { ok: false, error: error.message }
+    return { ok: true }
+  }
+
+  // 1. Remember the current role so a later failure can roll it back.
+  const { data: profileRow } = await supabase
+    .from('profiles')
+    .select('role')
+    .eq('id', app.user_id)
+    .maybeSingle()
+  const previousRole = (profileRow as { role?: string } | null)?.role ?? 'user'
+
+  // 2. Role FIRST — do not touch the application until this succeeds.
+  const { error: roleError } = await supabase
+    .from('profiles')
+    .update({ role: 'author' })
+    .eq('id', app.user_id)
+  if (roleError) return { ok: false, error: roleError.message }
+
+  // 3. Only now mark the application approved.
+  const { error: statusError } = await supabase
     .from('authors')
-    .update({ status })
+    .update({ status: 'approved' })
     .eq('id', app.id)
-  if (error) return { ok: false, error: error.message }
-  if (approve) {
-    const { error: roleError } = await supabase
+  if (statusError) {
+    // Roll the role back so nothing is left half-approved.
+    await supabase
       .from('profiles')
-      .update({ role: 'author' })
+      .update({ role: previousRole })
       .eq('id', app.user_id)
-    if (roleError) return { ok: false, error: roleError.message }
+    return { ok: false, error: statusError.message }
   }
   return { ok: true }
 }

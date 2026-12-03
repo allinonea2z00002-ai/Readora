@@ -22,6 +22,7 @@
 // No book file data, no `file_path`, no signed URLs anywhere in this file.
 
 import { supabase, isSupabaseConfigured } from './supabase'
+import { enqueuePendingOp } from './store'
 
 export interface FocusSession {
   id: string
@@ -140,10 +141,28 @@ export async function listFocusSessions(
 }
 
 /**
+ * B12 — low-level cloud push. Returns false (never throws) when the row
+ * could not be written, so callers can queue it for retry and the
+ * pending-queue flush in sync.ts can reuse it without re-queueing.
+ * Local storage is untouched here — callers write it first.
+ */
+export async function pushFocusSession(s: FocusSession): Promise<boolean> {
+  if (!isSupabaseConfigured()) return false
+  try {
+    const { error } = await supabase
+      .from('focus_sessions')
+      .upsert(toFocusRow(s), { onConflict: 'id' })
+    return !error
+  } catch {
+    return false
+  }
+}
+
+/**
  * Log one focus session. Always writes the local tally first; then, when
  * the user is signed in and Supabase is configured, upserts the same row
- * (same id) to `focus_sessions`. Supabase failure is silent — the local
- * copy is the source of truth until the next sync.
+ * (same id) to `focus_sessions`. B12: a failed cloud write is queued
+ * for retry, not lost.
  */
 export async function logFocusSession(
   userId: string | null,
@@ -162,10 +181,8 @@ export async function logFocusSession(
   // Local first — always.
   writeLocal([...readLocal(), s])
   if (canSync(userId)) {
-    try {
-      await supabase.from('focus_sessions').upsert(toFocusRow(s), { onConflict: 'id' })
-    } catch {
-      // Offline: the local copy is the source of truth until the next sync.
+    if (!(await pushFocusSession(s))) {
+      enqueuePendingOp('focus', userId, { session: s }, `focus:${s.id}`)
     }
   }
   return s

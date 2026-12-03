@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { getProgress, setProgress } from '../lib/store';
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import {
+  getProgress,
+  setProgress,
+  pushProgressToServer,
+  enqueuePendingOp,
+} from '../lib/store';
+import { isSupabaseConfigured } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
 
 export type ReadingProgress = {
@@ -22,33 +27,36 @@ export function useReadingProgress(bookId: string): {
   const userIdRef = useRef<string | undefined>(user?.id);
   userIdRef.current = user?.id;
 
-  const doSave = useCallback((p: ReadingProgress) => {
-    // Local first — always.
-    try {
-      setProgress(bookId, p);
-    } catch {
-      // Local storage failure must never break reading.
-    }
-    // Cloud sync only when a user is logged in and Supabase is configured.
-    if (!isSupabaseConfigured() || !userIdRef.current) return;
-    void (async () => {
+  // B12: a failed cloud save is queued for retry (flushed on login /
+  // `online` by src/lib/sync.ts) instead of being lost. The cloud
+  // `reading_progress.book_id` is a UUID FK, so the slug is resolved
+  // server-side via pushProgressToServer — upserting the slug itself
+  // would fail the FK check on every save.
+  const doSave = useCallback(
+    (p: ReadingProgress) => {
+      // Local first — always.
       try {
-        await supabase.from('reading_progress').upsert(
-          {
-            user_id: userIdRef.current,
-            book_id: bookId,
-            pct: p.pct,
-            page: p.page,
-            chapter: p.chapter,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: 'user_id,book_id' },
-        );
+        setProgress(bookId, p);
       } catch {
-        // Offline / network failure: local progress is the source of truth.
+        // Local storage failure must never break reading.
       }
-    })();
-  }, [bookId]);
+      // Cloud sync only when a user is logged in and Supabase is configured.
+      if (!isSupabaseConfigured() || !userIdRef.current) return;
+      const userId = userIdRef.current;
+      void (async () => {
+        const ok = await pushProgressToServer(userId, bookId, p);
+        if (!ok) {
+          enqueuePendingOp(
+            'progress',
+            userId,
+            { bookId, pct: p.pct, page: p.page, chapter: p.chapter },
+            `progress:${bookId}`,
+          );
+        }
+      })();
+    },
+    [bookId],
+  );
 
   const save = useCallback(
     (pct: number, page: number, chapter: number) => {
@@ -85,20 +93,42 @@ export function useReadingProgress(bookId: string): {
     [doSave],
   );
 
-  // Flush any pending save when the reader unmounts.
+  // B13: flush any pending save when the reader closes/unmounts — do
+  // not rely only on the 5s timer. The position is queued optimistically
+  // as well as saved directly: the queue entry is deduped by book and
+  // the cloud upsert is idempotent, so a double delivery is harmless,
+  // but a save cut off by the tab closing is not lost.
+  const flushPending = useCallback(() => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    const p = pendingRef.current;
+    if (!p) return;
+    pendingRef.current = null;
+    try {
+      setProgress(bookId, p);
+    } catch {
+      /* ignore */
+    }
+    if (isSupabaseConfigured() && userIdRef.current) {
+      enqueuePendingOp(
+        'progress',
+        userIdRef.current,
+        { bookId, pct: p.pct, page: p.page, chapter: p.chapter },
+        `progress:${bookId}`,
+      );
+      doSave(p);
+    }
+  }, [bookId, doSave]);
+
   useEffect(() => {
+    window.addEventListener('pagehide', flushPending);
     return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-      if (pendingRef.current) {
-        try {
-          setProgress(bookId, pendingRef.current);
-        } catch {
-          /* ignore */
-        }
-        pendingRef.current = null;
-      }
+      window.removeEventListener('pagehide', flushPending);
+      flushPending();
     };
-  }, [bookId]);
+  }, [flushPending]);
 
   let progress: ReadingProgress | null = null;
   try {

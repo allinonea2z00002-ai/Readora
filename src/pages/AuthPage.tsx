@@ -19,7 +19,17 @@ function useT() {
 }
 
 export default function AuthPage() {
-  const { user, loading, signIn, signUp, signInWithGoogle } = useAuth()
+  const {
+    user,
+    loading,
+    signIn,
+    signUp,
+    signInWithGoogle,
+    resetPassword,
+    sessionTimedOut,
+    retrySession,
+    sessionExpired,
+  } = useAuth()
   const { theme } = useApp()
   const tx = useT()
   const [mode, setMode] = useState<'signin' | 'signup'>('signin')
@@ -112,11 +122,45 @@ export default function AuthPage() {
     }
   }
 
+  // B1: the old version swallowed the Google OAuth error, so the button
+  // silently did nothing. signInWithGoogle now returns the error and it
+  // is shown here in Bengali. Google login itself is NOT configured and
+  // is not enabled by this change.
   async function onGoogle() {
     setError(null)
+    setInfo(null)
     setBusy(true)
     try {
-      await signInWithGoogle()
+      const res = await signInWithGoogle()
+      if (res.error) setError(res.error)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // C4: forgot-password — sends Supabase's reset email to the address
+  // typed above. No new password is set here; the emailed link brings
+  // the user back to /auth.
+  async function onForgotPassword() {
+    setError(null)
+    setInfo(null)
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setError(tx('authResetEnterEmail', 'পাসওয়ার্ড রিসেটের লিংক পেতে প্রথমে ইমেইল দিন।'))
+      return
+    }
+    setBusy(true)
+    try {
+      const res = await resetPassword(email.trim())
+      if (res.error) {
+        setError(res.error)
+      } else {
+        setInfo(
+          tx(
+            'authResetLinkSent',
+            'পাসওয়ার্ড রিসেটের লিংক ইমেইলে পাঠানো হয়েছে — ইনবক্স (আর স্প্যাম) দেখুন।',
+          ),
+        )
+      }
     } finally {
       setBusy(false)
     }
@@ -147,6 +191,30 @@ export default function AuthPage() {
             ? tx('signInSub', 'আপনার লাইব্রেরি, বুকমার্ক আর অগ্রগতি ফিরে পান।')
             : tx('signUpSub', 'ফ্রি অ্যাকাউন্ট খুলে পড়া শুরু করুন।')}
         </p>
+
+        {/* C3: a previous session ended by expiry, not by log-out. */}
+        {sessionExpired && (
+          <p role="status" className="mt-4 rounded-lg bg-amber-500/10 px-3 py-2 text-sm text-amber-700">
+            {tx('authSessionExpired', 'সেশন শেষ হয়েছে — আবার লগইন করুন।')}
+          </p>
+        )}
+
+        {/* B6: the session load hit the ~8s timeout — offer a retry
+            instead of leaving the page on "লোড হচ্ছে…" forever. */}
+        {sessionTimedOut && (
+          <div role="alert" className="mt-4 rounded-lg bg-red-500/10 px-3 py-2 text-sm text-red-600">
+            <p className="m-0">
+              {tx('authSessionTimeout', 'লগইন তথ্য লোড হতে দেরি হচ্ছে — আবার চেষ্টা করুন।')}
+            </p>
+            <button
+              type="button"
+              className="mt-2 font-medium underline-offset-2 hover:underline"
+              onClick={() => void retrySession()}
+            >
+              {tx('authRetry', 'আবার চেষ্টা করুন')}
+            </button>
+          </div>
+        )}
 
         <form onSubmit={onSubmit} className="mt-6 space-y-4">
           {mode === 'signup' && (
@@ -194,6 +262,18 @@ export default function AuthPage() {
               autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
               required
             />
+            {mode === 'signin' && (
+              <div className="mt-2 text-right">
+                <button
+                  type="button"
+                  className="text-sm text-acc underline-offset-2 hover:underline"
+                  onClick={() => void onForgotPassword()}
+                  disabled={busy}
+                >
+                  {tx('authForgotPassword', 'পাসওয়ার্ড ভুলে গেছেন?')}
+                </button>
+              </div>
+            )}
           </div>
 
           {error && (

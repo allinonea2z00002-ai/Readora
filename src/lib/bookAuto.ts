@@ -9,9 +9,9 @@
 // only the first 2–3 meaningful sentences of the sample text (the
 // opening, never the ending), so it cannot reveal how the story ends.
 // Bengali + English come from the dual-language text when available
-// (src/data/parallel.ts, নদীর ডাক ch. 1 only); otherwise the same
-// sentences are reused for both languages — the extractor cannot
-// translate, and it never pretends to.
+// (src/data/parallel.ts, নদীর ডাক ch. 1 only); otherwise the English
+// summary is left empty — the extractor cannot translate, and it never
+// pretends to (B15: Bengali must not be copied into the English field).
 //
 // Auto-quiz: 3 fill-in-the-blank questions. Each question blanks out
 // one key word of a real sentence from the sample text (a character
@@ -97,10 +97,15 @@ export function extractSummary(
   const picked = meaningful.slice(0, 3)
   if (picked.length === 0) return null
   const bn = picked.join(' ')
+  // B15: English comes only from a real parallel translation. A Bengali
+  // sentence with no English parallel leaves the English summary empty
+  // — the old code copied the Bengali sentence into the English field,
+  // so 13 books shipped a "English" summary written in Bengali.
   const enParts = picked.map((s) =>
-    BN_CHAR.test(s) ? (englishForSentence(s, bookSlug) ?? s) : s,
+    BN_CHAR.test(s) ? englishForSentence(s, bookSlug) : s,
   )
-  return { bn, en: enParts.join(' ') }
+  const en = enParts.filter((x): x is string => typeof x === 'string' && x.length > 0).join(' ')
+  return { bn, en }
 }
 
 function keyWordOf(sentence: string, names: string[]): string | null {
@@ -192,7 +197,9 @@ export function extractQuiz(
     const wrong = distractorsFor(key, pool, 3)
     if (wrong.length < 3) return
     seen.add(key)
-    const answerIndex = qi % 4
+    // C8: the correct answer position is randomised — the old code used
+    // qi % 4, so the answer was always option 1, 2, 3 in order.
+    const answerIndex = Math.floor(Math.random() * 4)
     const options: { bn: string; en: string }[] = []
     let wi = 0
     for (let i = 0; i < 4; i++) {

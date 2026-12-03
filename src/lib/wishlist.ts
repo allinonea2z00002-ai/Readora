@@ -9,6 +9,7 @@
 // null as "notify on any drop".
 
 import { supabase, isSupabaseConfigured } from './supabase'
+import { enqueuePendingOp } from './store'
 
 export interface WishlistItem {
   user_id: string | null
@@ -56,6 +57,44 @@ function mapRow(row: WishlistRow): WishlistItem {
     target_price:
       typeof row.target_price === 'number' ? row.target_price : null,
     created_at: row.created_at ?? new Date().toISOString(),
+  }
+}
+
+/**
+ * B12 — low-level cloud pushes. Each returns false (never throws) when
+ * the row could not be written, so callers can queue it for retry and
+ * the pending-queue flush in sync.ts can reuse them without
+ * re-queueing. Local storage is untouched here — callers write it
+ * first.
+ */
+export async function pushWishlistUpsert(
+  userId: string,
+  bookId: string,
+  targetPrice: number | null,
+): Promise<boolean> {
+  if (!isSupabaseConfigured()) return false
+  try {
+    const { error } = await supabase.from('wishlist').upsert(
+      { user_id: userId, book_id: bookId, target_price: targetPrice },
+      { onConflict: 'user_id,book_id' },
+    )
+    return !error
+  } catch {
+    return false
+  }
+}
+
+export async function pushWishlistDelete(userId: string, bookId: string): Promise<boolean> {
+  if (!isSupabaseConfigured()) return false
+  try {
+    const { error } = await supabase
+      .from('wishlist')
+      .delete()
+      .eq('user_id', userId)
+      .eq('book_id', bookId)
+    return !error
+  } catch {
+    return false
   }
 }
 
@@ -112,14 +151,14 @@ export async function toggleWishlist(
   if (onList) {
     writeLocal(readLocal().filter((w) => !(w.user_id === userId && w.book_id === bookId)))
     if (canSync(userId)) {
-      try {
-        await supabase
-          .from('wishlist')
-          .delete()
-          .eq('user_id', userId)
-          .eq('book_id', bookId)
-      } catch {
-        /* local delete already applied */
+      // B12: a failed cloud delete is queued for retry, not lost.
+      if (!(await pushWishlistDelete(userId, bookId))) {
+        enqueuePendingOp(
+          'wishlist-delete',
+          userId,
+          { bookId },
+          `wishlist-delete:${bookId}`,
+        )
       }
     }
     return false
@@ -132,13 +171,14 @@ export async function toggleWishlist(
   }
   writeLocal([...readLocal(), item])
   if (canSync(userId)) {
-    try {
-      await supabase.from('wishlist').upsert(
-        { user_id: userId, book_id: bookId, target_price: null },
-        { onConflict: 'user_id,book_id' },
+    // B12: a failed cloud write is queued for retry, not lost.
+    if (!(await pushWishlistUpsert(userId, bookId, null))) {
+      enqueuePendingOp(
+        'wishlist-upsert',
+        userId,
+        { bookId, targetPrice: null },
+        `wishlist-upsert:${bookId}`,
       )
-    } catch {
-      /* local copy already applied */
     }
   }
   return true
@@ -176,13 +216,14 @@ export async function setTargetPrice(
     ])
   }
   if (canSync(userId)) {
-    try {
-      await supabase.from('wishlist').upsert(
-        { user_id: userId, book_id: bookId, target_price: price },
-        { onConflict: 'user_id,book_id' },
+    // B12: a failed cloud write is queued for retry, not lost.
+    if (!(await pushWishlistUpsert(userId, bookId, price))) {
+      enqueuePendingOp(
+        'wishlist-upsert',
+        userId,
+        { bookId, targetPrice: price },
+        `wishlist-upsert:${bookId}`,
       )
-    } catch {
-      /* local copy already applied */
     }
   }
   return true

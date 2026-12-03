@@ -10,6 +10,7 @@
   --glass:rgba(255,255,255,.66); --glass2:rgba(255,255,255,.9);
   --line:rgba(29,60,40,.14); --line2:rgba(29,60,40,.26); --glass-line:rgba(29,60,40,.45);
   --acc:#177a4c; --acc2:#7c5cd6; --acc-ink:#ffffff;
+  --lg-tint:rgba(23,122,76,.12);
   --gold:#a87b1f; --gold2:#8a6414;
   --card-shadow:0 10px 26px rgba(80,64,20,.14);
   --hdr:rgba(246,239,225,.8);
@@ -26,6 +27,7 @@ html[data-theme="editorial"]{
   --glass:rgba(255,251,240,.72); --glass2:rgba(255,251,240,.95);
   --line:rgba(22,56,42,.15); --line2:rgba(22,56,42,.3); --glass-line:rgba(22,56,42,.48);
   --acc:#14532d; --acc2:#1e7a46; --acc-ink:#ffffff;
+  --lg-tint:rgba(20,83,45,.12);
   --gold:#a87b1f; --gold2:#8a6414;
   --card-shadow:0 10px 26px rgba(90,70,25,.16);
   --hdr:rgba(243,234,214,.86);
@@ -42,6 +44,7 @@ html[data-theme="minimal"]{
   --glass:#ffffff; --glass2:#ffffff;
   --line:#e2eae3; --line2:#ccd9ce; --glass-line:#a9bfae;
   --acc:#16a34a; --acc2:#15803d; --acc-ink:#ffffff;
+  --lg-tint:rgba(22,163,74,.16);
   --gold:#c77400; --gold2:#a35f00;
   --card-shadow:0 3px 12px rgba(18,60,32,.07);
   --hdr:rgba(255,255,255,.92);
@@ -58,6 +61,7 @@ html[data-theme="library"]{
   --glass:rgba(255,255,255,.88); --glass2:#ffffff;
   --line:#dde7dd; --line2:#c3d4c4; --glass-line:#a3b8a6;
   --acc:#12994a; --acc2:#0b7a37; --acc-ink:#ffffff;
+  --lg-tint:rgba(18,153,74,.12);
   --gold:#c77400; --gold2:#a35f00;
   --card-shadow:0 6px 18px rgba(18,60,32,.09);
   --hdr:rgba(255,255,255,.9);
@@ -149,14 +153,17 @@ body.chrome-off .app-bottomnav { transform: translateY(110%); }
    - ::after = specular gloss along the top edge.
    - .liquid-content wraps icons/text so the refraction layer never
      distorts them (content stays crisp, above the glass layers).
-   Theme tokens only — works in all 4 themes. No glowing text. */
+   Theme tokens only — works in all 4 themes. No glowing text.
+   --lg-tint is the per-theme accent wash under the milky fill, so
+   the glass reads on white (Minimal) as well as on cream: Minimal
+   uses a stronger tint (.16) because white-on-white was invisible. */
 .liquid-glass {
   position: relative;
   isolation: isolate;
   overflow: hidden;
   background:
     linear-gradient(180deg, rgba(255,255,255,.72), rgba(255,255,255,.52) 45%, rgba(255,255,255,.44) 80%, rgba(255,255,255,.58)),
-    rgba(255,255,255,.55);
+    var(--lg-tint, rgba(23,122,76,.12));
   -webkit-backdrop-filter: blur(16px) saturate(1.7);
   backdrop-filter: blur(16px) saturate(1.7);
   border: 1px solid var(--glass-line, var(--line2));
@@ -224,7 +231,7 @@ body.chrome-off .app-bottomnav { transform: translateY(110%); }
   overflow: hidden;
   background:
     linear-gradient(180deg, rgba(255,255,255,.62), rgba(255,255,255,.30)),
-    rgba(23,122,76,.12);
+    var(--lg-tint, rgba(23,122,76,.12));
   -webkit-backdrop-filter: blur(10px) saturate(1.4);
   backdrop-filter: blur(10px) saturate(1.4);
   border: 1px solid var(--glass-line, var(--line2));
@@ -258,7 +265,7 @@ body.chrome-off .app-bottomnav { transform: translateY(110%); }
   color: var(--acc);
   background:
     linear-gradient(180deg, rgba(255,255,255,.68), rgba(255,255,255,.34)),
-    rgba(23,122,76,.14);
+    var(--lg-tint, rgba(23,122,76,.14));
 }
 
 /* The header bar itself reads as one liquid bar: faint top specular. */

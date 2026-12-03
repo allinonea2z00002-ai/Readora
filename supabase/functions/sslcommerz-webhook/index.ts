@@ -1,3 +1,19 @@
+// sslcommerz-webhook — Edge Function (deploy-ready, see README §4 ধাপ ৬–৭).
+//
+// Required secrets: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY,
+// SSLCOMMERZ_STORE_ID, SSLCOMMERZ_STORE_PASS, SSLCOMMERZ_DEMO
+// ('true' = sandbox; 'false' = live — live also needs
+// SSLCOMMERZ_BASE_URL). Legacy SSLCZ_ / SSLCOMMERZ_SANDBOX names
+// still work as fallback.
+//
+// IMPORTANT — JWT verification must be OFF for this function:
+// SSLCommerz calls it server-to-server with no JWT, so deploying it
+// with the default `verify_jwt = true` makes every callback fail
+// with 401 before this code runs. Deploy with JWT verification
+// disabled for sslcommerz-webhook only (see README §4 ধাপ ৬).
+//
+// NOTE: payment stays OFF by user decision — deploy-ready only.
+
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 
 const corsHeaders: Record<string, string> = {
@@ -49,8 +65,9 @@ function gatewayBaseUrl(): string | null {
  * a book purchase can never pay twice.
  *
  * How the 7 days are granted: premium is derived from `purchases`
- * rows (see verify-premium: any completed purchase whose valid_until is
- * null or in the future means premium). So the reward is a new
+ * rows (see verify-premium: any completed PLAN or REWARD purchase
+ * whose valid_until is null or in the future means premium — book
+ * purchases never count). So the reward is a new
  * completed `item_type = 'reward'` purchase row for the referrer with
  * amount 0 and valid_until = (referrer's current premium expiry, or
  * now when they have none) + 7 days. No stored expiry field is ever
@@ -103,13 +120,17 @@ async function grantReferralReward(supabase: any, buyerId: string, purchaseId: s
   if (!claimed) return
 
   // Referrer's current premium expiry: the latest active completed
-  // purchase (same read as verify-premium). Lifetime (valid_until null)
-  // needs no extension.
+  // PLAN or REWARD purchase (same read as verify-premium). A4: book
+  // purchases are excluded — a bought book has valid_until null
+  // (permanent ownership), which used to look like lifetime premium
+  // here and would wrongly skip the referrer's 7-day reward.
+  // Lifetime (valid_until null) needs no extension.
   const { data: existing } = await supabase
     .from('purchases')
     .select('valid_until')
     .eq('user_id', ref.referrer_id)
     .eq('status', 'completed')
+    .in('item_type', ['plan', 'reward'])
     .order('valid_until', { ascending: false, nullsFirst: true })
   const now = new Date()
   const active = ((existing ?? []) as Array<{ valid_until: string | null }>).find(
@@ -163,6 +184,9 @@ Deno.serve(async (req: Request) => {
     const storePasswd = Deno.env.get('SSLCOMMERZ_STORE_PASS') ?? Deno.env.get('SSLCZ_STORE_PASSWD') ?? ''
     if (!storeId || !storePasswd) {
       return json({ ok: false, error: 'Payment not configured' }, 500)
+    }
+    if (!Deno.env.get('SUPABASE_URL') || !Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')) {
+      return json({ ok: false, error: 'Function not configured: SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY secret missing.' }, 500)
     }
 
     // Sandbox by default; live only when SSLCOMMERZ_DEMO=false AND the live

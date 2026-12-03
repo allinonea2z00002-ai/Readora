@@ -17,6 +17,7 @@
 // data, no `file_path`, no signed URLs anywhere in this file.
 
 import { supabase, isSupabaseConfigured } from './supabase'
+import { enqueuePendingOp } from './store'
 
 export type HighlightColor = 'yellow' | 'green' | 'pink' | 'blue'
 
@@ -243,6 +244,85 @@ export async function listAllHighlights(userId: string | null): Promise<Highligh
   }
 }
 
+function queueHighlight(h: Highlight, userId: string | null): void {
+  enqueuePendingOp('highlight', userId, { highlight: h }, `highlight:${h.id}`)
+}
+
+function queueHighlightDelete(id: string, userId: string | null): void {
+  enqueuePendingOp('highlight-delete', userId, { id }, `highlight-delete:${id}`)
+}
+
+function queueNote(n: Note, userId: string | null): void {
+  enqueuePendingOp('note', userId, { note: n }, `note:${n.id}`)
+}
+
+function queueNoteUpdate(id: string, text: string, userId: string | null): void {
+  enqueuePendingOp('note-update', userId, { id, text }, `note-update:${id}`)
+}
+
+function queueNoteDelete(id: string, userId: string | null): void {
+  enqueuePendingOp('note-delete', userId, { id }, `note-delete:${id}`)
+}
+
+/**
+ * B12 — low-level cloud pushes. Each returns false (never throws) when
+ * the row could not be written, so callers can queue it for retry and
+ * the pending-queue flush in sync.ts can reuse them without
+ * re-queueing. Local storage is untouched here — callers write it
+ * first.
+ */
+export async function pushHighlight(h: Highlight): Promise<boolean> {
+  if (!isSupabaseConfigured()) return false
+  try {
+    const { error } = await supabase
+      .from('highlights')
+      .upsert(toHighlightRow(h), { onConflict: 'id' })
+    return !error
+  } catch {
+    return false
+  }
+}
+
+export async function pushHighlightDelete(id: string): Promise<boolean> {
+  if (!isSupabaseConfigured()) return false
+  try {
+    const { error } = await supabase.from('highlights').delete().eq('id', id)
+    return !error
+  } catch {
+    return false
+  }
+}
+
+export async function pushNote(n: Note): Promise<boolean> {
+  if (!isSupabaseConfigured()) return false
+  try {
+    const { error } = await supabase.from('notes').upsert(toNoteRow(n), { onConflict: 'id' })
+    return !error
+  } catch {
+    return false
+  }
+}
+
+export async function pushNoteUpdate(id: string, text: string): Promise<boolean> {
+  if (!isSupabaseConfigured()) return false
+  try {
+    const { error } = await supabase.from('notes').update({ text }).eq('id', id)
+    return !error
+  } catch {
+    return false
+  }
+}
+
+export async function pushNoteDelete(id: string): Promise<boolean> {
+  if (!isSupabaseConfigured()) return false
+  try {
+    const { error } = await supabase.from('notes').delete().eq('id', id)
+    return !error
+  } catch {
+    return false
+  }
+}
+
 export async function createHighlight(
   input: NewHighlight,
   userId: string | null,
@@ -256,11 +336,8 @@ export async function createHighlight(
   // Local first — always.
   writeLocal(HL_KEY, [...readLocal<Highlight>(HL_KEY), h])
   if (canSync(userId)) {
-    try {
-      await supabase.from('highlights').upsert(toHighlightRow(h), { onConflict: 'id' })
-    } catch {
-      // Offline: the local copy is the source of truth until the next sync.
-    }
+    // B12: a failed cloud write is queued for retry, not lost.
+    if (!(await pushHighlight(h))) queueHighlight(h, userId)
   }
   return h
 }
@@ -276,11 +353,7 @@ export async function deleteHighlight(id: string, userId: string | null): Promis
     readLocal<Note>(NOTES_KEY).filter((n) => n.highlight_id !== id),
   )
   if (canSync(userId)) {
-    try {
-      await supabase.from('highlights').delete().eq('id', id)
-    } catch {
-      /* local delete already applied */
-    }
+    if (!(await pushHighlightDelete(id))) queueHighlightDelete(id, userId)
   }
 }
 
@@ -348,11 +421,8 @@ export async function createNote(input: NewNote, userId: string | null): Promise
   }
   writeLocal(NOTES_KEY, [...readLocal<Note>(NOTES_KEY), n])
   if (canSync(userId)) {
-    try {
-      await supabase.from('notes').upsert(toNoteRow(n), { onConflict: 'id' })
-    } catch {
-      /* offline — local copy is the source of truth */
-    }
+    // B12: a failed cloud write is queued for retry, not lost.
+    if (!(await pushNote(n))) queueNote(n, userId)
   }
   return n
 }
@@ -367,11 +437,7 @@ export async function updateNote(
     readLocal<Note>(NOTES_KEY).map((n) => (n.id === id ? { ...n, text } : n)),
   )
   if (canSync(userId)) {
-    try {
-      await supabase.from('notes').update({ text }).eq('id', id)
-    } catch {
-      /* local update already applied */
-    }
+    if (!(await pushNoteUpdate(id, text))) queueNoteUpdate(id, text, userId)
   }
 }
 
@@ -381,10 +447,6 @@ export async function deleteNote(id: string, userId: string | null): Promise<voi
     readLocal<Note>(NOTES_KEY).filter((n) => n.id !== id),
   )
   if (canSync(userId)) {
-    try {
-      await supabase.from('notes').delete().eq('id', id)
-    } catch {
-      /* local delete already applied */
-    }
+    if (!(await pushNoteDelete(id))) queueNoteDelete(id, userId)
   }
 }

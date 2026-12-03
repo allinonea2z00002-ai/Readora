@@ -53,6 +53,52 @@ function reviewerName(row: ReviewRow): string {
   return p?.display_name?.trim() || ''
 }
 
+/**
+ * Display names via the public_profile_min() RPC (migration 008,
+ * SECURITY DEFINER). The embedded profiles(display_name) join above
+ * returns null for other users because profiles select is
+ * own-or-admin (002_rls.sql) — that is why every reviewer showed
+ * "অজানা" (audit B8). The RPC returns just (id, display_name) without
+ * opening profiles to public read. One RPC call per unknown user, in
+ * parallel; any failure (RPC missing, signed out) resolves to an empty
+ * map and callers fall back to the joined name, then the anonymous
+ * label — never a crash, never a blocked list.
+ */
+export async function fetchDisplayNames(userIds: string[]): Promise<Map<string, string>> {
+  const names = new Map<string, string>()
+  const ids = [...new Set(userIds.filter(Boolean))]
+  if (ids.length === 0 || !isSupabaseConfigured()) return names
+  const results = await Promise.all(
+    ids.map(async (id) => {
+      try {
+        const { data, error } = await supabase.rpc('public_profile_min', {
+          p_user_id: id,
+        })
+        if (error || !data) return null
+        const row = (Array.isArray(data) ? data[0] : data) as {
+          display_name?: string | null
+        } | null
+        const name = row?.display_name?.trim()
+        return name ? ({ id, name } as const) : null
+      } catch {
+        return null
+      }
+    }),
+  )
+  for (const r of results) {
+    if (r) names.set(r.id, r.name)
+  }
+  return names
+}
+
+/** Fill in reviewer names the profiles join could not see (audit B8). */
+async function resolveReviewerNames(rows: ReviewRow[]): Promise<Map<string, string>> {
+  const unknown = rows
+    .filter((row) => !reviewerName(row))
+    .map((row) => row.user_id)
+  return fetchDisplayNames(unknown)
+}
+
 /** Resolve a book slug (the app's Book.id) to the books table uuid. */
 export async function resolveBookUuid(slug: string): Promise<string | null> {
   if (!slug || !isSupabaseConfigured()) return null
@@ -65,11 +111,16 @@ export async function resolveBookUuid(slug: string): Promise<string | null> {
   return (data as { id: string }).id
 }
 
-function mapRow(row: ReviewRow, myUserId: string | null, anonName: string): Review {
+function mapRow(
+  row: ReviewRow,
+  myUserId: string | null,
+  anonName: string,
+  rpcNames?: Map<string, string>,
+): Review {
   return {
     id: row.id,
     userId: row.user_id,
-    userName: reviewerName(row) || anonName,
+    userName: reviewerName(row) || rpcNames?.get(row.user_id) || anonName,
     rating: row.rating,
     text: row.review_text ?? '',
     isSpoiler: row.is_spoiler === true,
@@ -123,9 +174,9 @@ export async function fetchReviews(
     console.error('reviews: failed to load reviews', bookSlug, error.message)
     return []
   }
-  return ((data ?? []) as unknown as ReviewRow[]).map((row) =>
-    mapRow(row, myId, anonName),
-  )
+  const rows = (data ?? []) as unknown as ReviewRow[]
+  const rpcNames = await resolveReviewerNames(rows)
+  return rows.map((row) => mapRow(row, myId, anonName, rpcNames))
 }
 
 /** Average rating + review count for a book, from the live review rows. */
@@ -165,7 +216,9 @@ export async function fetchMyReview(
     .eq('user_id', myId)
     .maybeSingle()
   if (error || !data) return null
-  return mapRow(data as unknown as ReviewRow, myId, anonName)
+  const row = data as unknown as ReviewRow
+  const rpcNames = await resolveReviewerNames([row])
+  return mapRow(row, myId, anonName, rpcNames)
 }
 
 /**
@@ -213,7 +266,9 @@ export async function submitReview(
     console.error('reviews: failed to save review', error?.message)
     return { review: null, error: 'save-failed' }
   }
-  return { review: mapRow(data as unknown as ReviewRow, myId, anonName), error: null }
+  const row = data as unknown as ReviewRow
+  const rpcNames = await resolveReviewerNames([row])
+  return { review: mapRow(row, myId, anonName, rpcNames), error: null }
 }
 
 /** Delete the signed-in user's own review (RLS enforces ownership). */

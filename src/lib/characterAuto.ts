@@ -162,6 +162,19 @@ interface Scored {
   firstSeen: number
 }
 
+/** True when every word of `needle` appears as whole words, in order,
+ *  inside `haystack` ("সখিনা" in "সখিনা বেগম", but not "রূপা" in
+ *  "রূপালী"). Used for the C12 word-boundary containment check. */
+function containsNameWords(haystack: string, needle: string): boolean {
+  const h = haystack.split(/\s+/).filter(Boolean)
+  const n = needle.split(/\s+/).filter(Boolean)
+  if (n.length === 0 || n.length > h.length) return false
+  for (let i = 0; i + n.length <= h.length; i++) {
+    if (n.every((w, j) => h[i + j] === w)) return true
+  }
+  return false
+}
+
 export function extractCharactersFromText(
   paras: string[],
   bookSlug = '',
@@ -216,11 +229,14 @@ export function extractCharactersFromText(
   const scored: Scored[] = []
 
   // Two-word Bengali names first: they are the most specific.
+  // C9: a Bengali name has no English form — nameEn stays empty
+  // instead of holding the Bengali name (the extractor cannot
+  // transliterate, and it never pretends to).
   for (const [phrase, count] of pairCount) {
     if (count < 2) continue
     scored.push({
       name: phrase,
-      nameEn: phrase,
+      nameEn: '',
       count,
       score: count * 2,
       firstSeen: firstSeen.get(phrase) ?? 0,
@@ -237,7 +253,7 @@ export function extractCharactersFromText(
     if (covering) continue
     scored.push({
       name: word,
-      nameEn: word,
+      nameEn: '',
       count,
       score: count,
       firstSeen: firstSeen.get(word) ?? 0,
@@ -286,11 +302,14 @@ export function extractCharactersFromText(
   scored.sort((a, b) => b.score - a.score || b.count - a.count || a.firstSeen - b.firstSeen)
 
   // Drop a candidate that is fully contained in a stronger one.
+  // C12: containment is compared on whole-word boundaries, not
+  // substrings — "রূপা" inside "রূপালী" (or "Wren" inside "Wrenfield")
+  // is a different name, not a shorter form of the same one.
   const picked: Scored[] = []
   for (const cand of scored) {
     if (picked.length >= maxCandidates) break
     const dominated = picked.some(
-      (p) => p.name !== cand.name && p.name.includes(cand.name) && p.count >= cand.count,
+      (p) => p.name !== cand.name && containsNameWords(p.name, cand.name) && p.count >= cand.count,
     )
     if (dominated) continue
     picked.push(cand)

@@ -99,33 +99,61 @@ interface ProgressLike {
   ts: number
 }
 
-/** Local progress (slugs) merged with remote progress (0..1 pct). */
+/**
+ * B14 — local progress (keyed by slug) merged with remote progress
+ * (keyed by books UUID) into ONE row per book, newest wins. The old
+ * code concatenated both lists and took max(local, remote) counts, so
+ * a book finished on both sides counted twice — 3 finished books
+ * earned the "5 books" badge. Remote rows whose book id does not
+ * resolve to a slug are skipped (deleted book).
+ */
 async function mergedProgress(userId: string | null): Promise<ProgressLike[]> {
-  const local: ProgressLike[] = Object.values(getAllProgress()).map((p) => ({
-    pct: Number(p.pct ?? 0) || 0,
-    page: Number(p.page ?? 0) || 0,
-    ts: p.ts ?? 0,
-  }))
-  if (!canSync(userId)) return local
+  const bySlug = new Map<string, ProgressLike>()
+  for (const [slug, p] of Object.entries(getAllProgress())) {
+    bySlug.set(slug, {
+      pct: Number(p.pct ?? 0) || 0,
+      page: Number(p.page ?? 0) || 0,
+      ts: p.ts ?? 0,
+    })
+  }
+  if (!canSync(userId)) return [...bySlug.values()]
   try {
     const { data, error } = await supabase
       .from('reading_progress')
-      .select('pct, page, updated_at')
+      .select('book_id, pct, page, updated_at')
       .eq('user_id', userId)
-    if (error || !data) return local
-    const remote: ProgressLike[] = (
-      data as unknown as Array<{ pct: number | null; page: number | null; updated_at: string | null }>
-    ).map((r) => ({
-      pct: Number(r.pct ?? 0) || 0,
-      page: Number(r.page ?? 0) || 0,
-      ts: r.updated_at ? +new Date(r.updated_at) : 0,
-    }))
-    // Remote rows have uuid book ids, local rows have slugs — they cannot
-    // be matched by id, so counts below use max(local, remote) per stat
-    // instead of merging per book.
-    return [...local, ...remote]
+    if (error || !data) return [...bySlug.values()]
+    const rows = data as unknown as Array<{
+      book_id: string
+      pct: number | null
+      page: number | null
+      updated_at: string | null
+    }>
+    const ids = [...new Set(rows.map((r) => r.book_id))]
+    let slugById = new Map<string, string>()
+    if (ids.length > 0) {
+      const { data: booksData } = await supabase
+        .from('books')
+        .select('id, slug')
+        .in('id', ids)
+      slugById = new Map(
+        ((booksData ?? []) as Array<{ id: string; slug: string }>).map((b) => [b.id, b.slug]),
+      )
+    }
+    for (const r of rows) {
+      const slug = slugById.get(r.book_id)
+      if (!slug) continue
+      const remote: ProgressLike = {
+        pct: Number(r.pct ?? 0) || 0,
+        page: Number(r.page ?? 0) || 0,
+        ts: r.updated_at ? +new Date(r.updated_at) : 0,
+      }
+      const mine = bySlug.get(slug)
+      if (!mine || remote.ts > mine.ts) bySlug.set(slug, remote)
+    }
+    return [...bySlug.values()]
   } catch {
-    return local
+    return [...bySlug.values()]
   }
 }
 
@@ -138,20 +166,15 @@ export interface ReadingStats {
 }
 
 /**
- * The numbers behind the six rules. finishedCount / streakDays take the
- * larger of the local and remote counts (the two progress sources cannot
- * be joined by book id — see mergedProgress). pagesToday is local-only:
- * remote progress has no per-day history to diff against.
+ * The numbers behind the six rules. Progress is already deduped to one
+ * row per book by mergedProgress (B14), so finishedCount / streakDays
+ * count each book and each day once.
  */
 export async function readingStats(userId: string | null): Promise<ReadingStats> {
   const all = await mergedProgress(userId)
   const localEntries = Object.entries(getAllProgress())
 
-  const localFinished = localEntries.filter(
-    ([, p]) => (Number(p.pct ?? 0) || 0) >= FINISHED_PCT,
-  ).length
-  const remoteFinished = all.filter((p) => p.pct >= FINISHED_PCT).length
-  const finishedCount = Math.max(localFinished, remoteFinished)
+  const finishedCount = all.filter((p) => p.pct >= FINISHED_PCT).length
 
   const days = new Set(
     all.filter((p) => p.ts > 0).map((p) => dayKey(new Date(p.ts))),

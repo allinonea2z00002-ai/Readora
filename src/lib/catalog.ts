@@ -122,9 +122,16 @@ function mapBookRow(row: BookRow): Book {
     // src/lib/purchases.ts falls back to the tier constants then.
     priceBdt: row.price_bdt ?? undefined,
     coverUrl: row.cover_url ?? undefined,
-    // Batch 2: audio file path (signed server-side, never used raw),
-    // publisher link and the children's flag.
-    audioUrl: row.audio_url ?? undefined,
+    // Batch 2: audio — C13 exposes only a has-audio flag, never the raw
+    // storage path. `audioUrl` is a sentinel string ('audio'), used
+    // only as a truthy check by the home / details / children's pages;
+    // the real file is fetched through requestBookAudioUrl(), which
+    // signs it server-side. NOTE: the raw `audio_url` value still
+    // transits inside the PostgREST response for this query — fully
+    // removing it from the wire needs a server-side view/RPC, which is
+    // outside this client fix. No code path ever stores, logs or plays
+    // the raw path.
+    audioUrl: row.audio_url ? 'audio' : undefined,
     publisherId: row.publisher_id ?? undefined,
     isChildren: row.is_children ?? undefined,
     // Batch 3, feature 4: series membership (migration 011).
@@ -167,8 +174,13 @@ function mapPlanRow(row: PlanRow): Plan | null {
   }
 }
 
-export async function fetchBooks(): Promise<Book[]> {
-  if (!isSupabaseConfigured()) return [...BOOKS]
+export async function fetchBooksResult(): Promise<{
+  books: Book[]
+  /** Non-null when the Supabase query failed — callers must show a
+   *  distinct "load failed" state (C7) instead of an empty shelf. */
+  error: string | null
+}> {
+  if (!isSupabaseConfigured()) return { books: [...BOOKS], error: null }
   const { data, error } = await supabase
     .from('books')
     .select(BOOK_COLUMNS)
@@ -179,9 +191,13 @@ export async function fetchBooks(): Promise<Book[]> {
     .order('trend', { ascending: false })
   if (error) {
     console.error('catalog: failed to load books from Supabase', error.message)
-    return []
+    return { books: [], error: error.message }
   }
-  return ((data ?? []) as unknown as BookRow[]).map(mapBookRow)
+  return { books: ((data ?? []) as unknown as BookRow[]).map(mapBookRow), error: null }
+}
+
+export async function fetchBooks(): Promise<Book[]> {
+  return (await fetchBooksResult()).books
 }
 
 export async function fetchBookBySlug(slug: string): Promise<Book | null> {
@@ -202,36 +218,56 @@ export async function fetchBookBySlug(slug: string): Promise<Book | null> {
   return mapBookRow(data as unknown as BookRow)
 }
 
-export async function fetchCategories(): Promise<Category[]> {
-  if (!isSupabaseConfigured()) return [...CATEGORIES]
+export async function fetchCategoriesResult(): Promise<{
+  categories: Category[]
+  error: string | null
+}> {
+  if (!isSupabaseConfigured()) return { categories: [...CATEGORIES], error: null }
   const { data, error } = await supabase
     .from('categories')
     .select('slug, name_bn, name_en')
     .order('name_bn')
   if (error) {
     console.error('catalog: failed to load categories from Supabase', error.message)
-    return []
+    return { categories: [], error: error.message }
   }
-  return ((data ?? []) as unknown as CategoryRow[]).map((r) => ({
-    bn: r.name_bn ?? '',
-    en: r.name_en ?? '',
-  }))
+  return {
+    categories: ((data ?? []) as unknown as CategoryRow[]).map((r) => ({
+      bn: r.name_bn ?? '',
+      en: r.name_en ?? '',
+    })),
+    error: null,
+  }
 }
 
-export async function fetchPlans(): Promise<Plan[]> {
-  if (!isSupabaseConfigured()) return [...PLANS]
+export async function fetchCategories(): Promise<Category[]> {
+  return (await fetchCategoriesResult()).categories
+}
+
+export async function fetchPlansResult(): Promise<{
+  plans: Plan[]
+  error: string | null
+}> {
+  if (!isSupabaseConfigured()) return { plans: [...PLANS], error: null }
   const { data, error } = await supabase
     .from('plans')
     .select('slug, name_bn, name_en, price_bdt, features_bn, features_en')
     .order('price_bdt')
   if (error) {
     console.error('catalog: failed to load plans from Supabase', error.message)
-    return []
+    return { plans: [], error: error.message }
   }
   const plans = ((data ?? []) as unknown as PlanRow[])
     .map(mapPlanRow)
     .filter((p): p is Plan => p !== null)
-  return plans.sort((a, b) => PLAN_ORDER.indexOf(a.id) - PLAN_ORDER.indexOf(b.id))
+  return {
+    plans: plans.sort((a, b) => PLAN_ORDER.indexOf(a.id) - PLAN_ORDER.indexOf(b.id)),
+    error: null,
+  }
+}
+
+export async function fetchPlans(): Promise<Plan[]> {
+  return (await fetchPlansResult()).plans
 }
 
 /** Same lookup as `bookById` in src/data/books.ts, but over a loaded list. */

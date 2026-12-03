@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { BOOKS } from '../data/books'
+import { fetchBooksResult } from '../lib/catalog'
 import { useAuth } from '../contexts/AuthContext'
 import { useApp } from '../contexts/AppContext'
 import { supabase, isSupabaseConfigured } from '../lib/supabase'
@@ -81,10 +82,14 @@ function normalizeBook(b: unknown): BookLike | null {
   }
 }
 
-const ALL_BOOKS: BookLike[] = (BOOKS as unknown[])
+/* A5 — the live book list comes from the DB via fetchBooks() (same as
+ * the storefront). The hardcoded demo list is only the offline
+ * fallback while Supabase is unconfigured, and only until the DB list
+ * loads. BOOK_BY_SLUG is derived from that state, so new DB books,
+ * progress and stats all reflect the live catalog. */
+const DEMO_BOOKS: BookLike[] = (BOOKS as unknown[])
   .map(normalizeBook)
   .filter((b): b is BookLike => b !== null)
-const BOOK_BY_SLUG = new Map(ALL_BOOKS.map((b) => [b.slug, b]))
 
 /* ---------- Local (device) reading data — via lib/store ---------- */
 interface LocalProgress {
@@ -143,6 +148,18 @@ export default function DashboardPage() {
   const [displayName, setDisplayName] = useState('')
   const [savingName, setSavingName] = useState(false)
   const [nameMsg, setNameMsg] = useState<string | null>(null)
+  // C6: success and failure must not look the same.
+  const [nameMsgKind, setNameMsgKind] = useState<'ok' | 'error' | null>(null)
+  // C2: share_activity failure message (shown in red, not silent).
+  const [shareMsg, setShareMsg] = useState<string | null>(null)
+
+  // A5 — live catalog state (see DEMO_BOOKS above).
+  const [allBooks, setAllBooks] = useState<BookLike[]>(() =>
+    isSupabaseConfigured() ? [] : DEMO_BOOKS,
+  )
+  const [catalogError, setCatalogError] = useState<string | null>(null)
+  const [catalogAttempt, setCatalogAttempt] = useState(0)
+  const BOOK_BY_SLUG = useMemo(() => new Map(allBooks.map((b) => [b.slug, b])), [allBooks])
 
   // Feature 6 — Referral: the user's invite code + stats. Null code =
   // demo mode (Supabase not configured) or the code not loaded yet.
@@ -177,6 +194,28 @@ export default function DashboardPage() {
   useEffect(() => {
     setShareActivity(profile?.share_activity ?? true)
   }, [profile?.share_activity])
+
+  // A5 + C7: load the live catalog. On failure show a distinct
+  // "load failed" state (catalogError) instead of a silently empty
+  // library — and never fall back to the demo list when Supabase is
+  // configured, which would hide the DB state.
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return
+    let alive = true
+    void (async () => {
+      const { books, error } = await fetchBooksResult()
+      if (!alive) return
+      if (error) {
+        setCatalogError(error)
+        return
+      }
+      setCatalogError(null)
+      setAllBooks(books.map(normalizeBook).filter((b): b is BookLike => b !== null))
+    })()
+    return () => {
+      alive = false
+    }
+  }, [catalogAttempt])
 
   // Batch 2 — badges: check the six rules on every Dashboard visit;
   // newly earned badges show up in the BadgeGrid below.
@@ -256,14 +295,14 @@ export default function DashboardPage() {
     if (!user || !isSupabaseConfigured()) return
     let alive = true
     ;(async () => {
+      // Progress + bookmarks first — the page never waits on premium.
       try {
-        const [progRes, bmRes, premRes] = await Promise.all([
+        const [progRes, bmRes] = await Promise.all([
           supabase
             .from('reading_progress')
             .select('book_id, pct, page, updated_at')
             .eq('user_id', user.id),
           supabase.from('bookmarks').select('book_id').eq('user_id', user.id),
-          supabase.functions.invoke('verify-premium'),
         ])
         if (!alive) return
         // reading_progress.book_id is a books UUID in Supabase; map it to a
@@ -288,15 +327,16 @@ export default function DashboardPage() {
           )
         }
         if (!alive) return
+        // Rows are stored unfiltered here; the progress/bookmark memos
+        // below filter them against the live BOOK_BY_SLUG, so rows for
+        // books that load a moment later are not dropped.
         setRemoteProgress(
-          progRows
-            .map((r) => ({
-              slug: slugById.get(r.book_id) ?? r.book_id,
-              pct: pctTo100(Number(r.pct ?? 0)),
-              page: Number(r.page ?? 0) || 0,
-              updatedAt: r.updated_at,
-            }))
-            .filter((r) => BOOK_BY_SLUG.has(r.slug)),
+          progRows.map((r) => ({
+            slug: slugById.get(r.book_id) ?? r.book_id,
+            pct: pctTo100(Number(r.pct ?? 0)),
+            page: Number(r.page ?? 0) || 0,
+            updatedAt: r.updated_at,
+          })),
         )
         const bmRows = (bmRes.data ?? []) as Array<{ book_id: string }>
         let bmSlugById = slugById
@@ -311,11 +351,17 @@ export default function DashboardPage() {
           )
           bmSlugById = new Map([...slugById, ...extra])
         }
-        setRemoteBookmarks(
-          bmRows
-            .map((r) => bmSlugById.get(r.book_id) ?? r.book_id)
-            .filter((s) => BOOK_BY_SLUG.has(s)),
-        )
+        setRemoteBookmarks(bmRows.map((r) => bmSlugById.get(r.book_id) ?? r.book_id))
+      } catch {
+        // Offline / Supabase unreachable: local data below still renders.
+      }
+      // B3: the premium check runs independently, AFTER progress and
+      // bookmarks have rendered — verify-premium is undeployed (404),
+      // so it must never block the page. A failure here only leaves
+      // the membership card on the free plan.
+      try {
+        const premRes = await supabase.functions.invoke('verify-premium')
+        if (!alive) return
         const premData = premRes.data as { plan?: string | null; validUntil?: string | null } | null
         if (premData) {
           setMembership({
@@ -324,7 +370,7 @@ export default function DashboardPage() {
           })
         }
       } catch {
-        // Offline / Supabase unreachable: local data below still renders.
+        /* membership stays on the free plan */
       }
     })()
     return () => {
@@ -332,7 +378,9 @@ export default function DashboardPage() {
     }
   }, [user])
 
-  // Merge: Supabase progress wins per book, local fills the rest.
+  // Merge: newest wins per book (B10) — a stale online row must not
+  // overwrite newer offline progress. Local fills books with no
+  // remote row at all.
   const progress: ProgressRow[] = useMemo(() => {
     const bySlug = new Map<string, ProgressRow>()
     Object.entries(localProgress).forEach(([slug, p]) => {
@@ -344,14 +392,20 @@ export default function DashboardPage() {
         updatedAt: p.updatedAt ?? new Date().toISOString(),
       })
     })
-    remoteProgress.forEach((r) => bySlug.set(r.slug, r))
+    remoteProgress.forEach((r) => {
+      if (!BOOK_BY_SLUG.has(r.slug)) return
+      const cur = bySlug.get(r.slug)
+      if (!cur || new Date(r.updatedAt).getTime() >= new Date(cur.updatedAt).getTime()) {
+        bySlug.set(r.slug, r)
+      }
+    })
     return [...bySlug.values()].sort((a, b) => +new Date(b.updatedAt) - +new Date(a.updatedAt))
-  }, [localProgress, remoteProgress])
+  }, [localProgress, remoteProgress, BOOK_BY_SLUG])
 
   const bookmarkSlugs = useMemo(() => {
     const set = new Set<string>([...localBookmarks, ...remoteBookmarks])
     return [...set].filter((s) => BOOK_BY_SLUG.has(s))
-  }, [localBookmarks, remoteBookmarks])
+  }, [localBookmarks, remoteBookmarks, BOOK_BY_SLUG])
 
   const inProgress = progress.filter((p) => p.pct < 99)
   const finished = progress.filter((p) => p.pct >= 99)
@@ -402,32 +456,40 @@ export default function DashboardPage() {
     const name = displayName.trim()
     if (name.length < 2) {
       setNameMsg(tx('nameTooShort', 'নাম কমপক্ষে ২ অক্ষরের হতে হবে।'))
+      setNameMsgKind('error')
       return
     }
     setSavingName(true)
     setNameMsg(null)
+    setNameMsgKind(null)
     const { error } = await supabase
       .from('profiles')
       .update({ display_name: name })
       .eq('id', user.id)
     setSavingName(false)
     if (error) {
-      setNameMsg(error.message)
+      // C6: failure shows red, success shows green (see the render below).
+      setNameMsg(tx('saveFailed', 'সংরক্ষণ হয়নি — আবার চেষ্টা করুন।'))
+      setNameMsgKind('error')
     } else {
       setNameMsg(tx('saved', 'সংরক্ষণ হয়েছে।'))
+      setNameMsgKind('ok')
       await refreshProfile()
     }
   }
 
   async function toggleShareActivity(next: boolean) {
     setShareActivity(next)
+    setShareMsg(null)
     if (!user || !isSupabaseConfigured()) return
     const { error } = await supabase
       .from('profiles')
       .update({ share_activity: next })
       .eq('id', user.id)
     if (error) {
+      // C2: a failed toggle reverts AND shows an error — never silently.
       setShareActivity(!next)
+      setShareMsg(tx('shareFailed', 'শেয়ার সেটিংস সংরক্ষণ হয়নি — আবার চেষ্টা করুন।'))
     } else {
       await refreshProfile()
     }
@@ -568,8 +630,12 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Reading statistics — Batch 4 */}
-      <ReadingStats progress={progress} userId={user?.id ?? null} />
+      {/* Reading statistics — Batch 4 (A5: live DB books, not the demo list) */}
+      <ReadingStats
+        progress={progress}
+        userId={user?.id ?? null}
+        books={allBooks.map((b) => ({ id: b.slug, pages: b.pages, cat: b.cat, catEn: b.catEn }))}
+      />
 
       {/* Quick links — new features: notes, clubs, become an author */}
       <div className="mt-6 flex flex-wrap gap-2">
@@ -631,7 +697,20 @@ export default function DashboardPage() {
         <div className="lg:col-span-2">
           {/* My Library */}
           <h2 className="text-lg font-bold">{tx('myLibrary', 'আমার লাইব্রেরি')}</h2>
-          {librarySlugs.length === 0 ? (
+          {catalogError ? (
+            <div className="mt-3 rounded-xl border border-red-300 bg-red-50 p-4">
+              <p className="text-sm font-medium text-red-700">
+                {tx('catalogFailed', 'বইয়ের তালিকা লোড হয়নি — ইন্টারনেট দেখে আবার চেষ্টা করুন।')}
+              </p>
+              <button
+                type="button"
+                className="btn btn-primary mt-3"
+                onClick={() => setCatalogAttempt((a) => a + 1)}
+              >
+                {tx('retry', 'আবার চেষ্টা করুন')}
+              </button>
+            </div>
+          ) : librarySlugs.length === 0 ? (
             <p className="mt-3 text-sm text-mut">
               {tx('noBooksYet', 'এখনো কোনো বই শুরু করেননি।')}{' '}
               <Link to="/library" className="text-acc hover:underline">
@@ -881,7 +960,13 @@ export default function DashboardPage() {
                   {tx('demoNoSave', 'ডেমো মোড — প্রোফাইল সংরক্ষণ বন্ধ আছে।')}
                 </p>
               )}
-              {nameMsg && <p className="mt-2 text-sm text-mut">{nameMsg}</p>}
+              {nameMsg && (
+                <p
+                  className={`mt-2 text-sm ${nameMsgKind === 'error' ? 'text-red-600' : 'text-green-600'}`}
+                >
+                  {nameMsg}
+                </p>
+              )}
               <label className="mt-4 flex items-start gap-2 text-sm">
                 <input
                   type="checkbox"
@@ -901,6 +986,7 @@ export default function DashboardPage() {
                   </span>
                 </span>
               </label>
+              {shareMsg && <p className="mt-2 text-sm text-red-600">{shareMsg}</p>}
               <button
                 type="button"
                 className="btn-ghost mt-4 w-full text-red-600"

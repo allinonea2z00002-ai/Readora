@@ -61,6 +61,12 @@ export default function BookDetailsPage() {
   const [saved, setSaved] = useState(() => (id ? isBookmarked(id) : false))
   const [owned, setOwned] = useState(false)
   const [buying, setBuying] = useState(false)
+  // Audit C10 + user decision 2026-12-02: NO payment, not selling yet —
+  // never enable payment. While this is false the buy button below
+  // stays disabled with a Bengali note; no payment flow is wired.
+  // Flip this to true only when the user explicitly says selling
+  // starts (and A4 — one-book purchase unlocking all premium — is fixed).
+  const PAYMENT_ENABLED = false
   // Batch 2 — shelf picker, publisher link, children's audio.
   const [showShelfPicker, setShowShelfPicker] = useState(false)
   const [publisherName, setPublisherName] = useState<string | null>(null)
@@ -430,14 +436,17 @@ export default function BookDetailsPage() {
               {progress && progress.pct > 0.02 && progress.pct < 0.98 ? t('resume') : t('readNow')}
             </Link>
             {user && book.tier !== 'free' && !isPremium && !owned && (
-              <button
-                type="button"
-                onClick={() => void onBuyBook()}
-                disabled={buying}
-                className="btn-gold"
-              >
-                {buying ? t('redirecting') : `${t('buyBook')} — ৳${bookPriceBdt(book)}`}
-              </button>
+              <span className="flex flex-col gap-1">
+                <button
+                  type="button"
+                  onClick={() => void onBuyBook()}
+                  disabled={!PAYMENT_ENABLED || buying}
+                  className="btn-gold"
+                >
+                  {buying ? t('redirecting') : `${t('buyBook')} — ৳${bookPriceBdt(book)}`}
+                </button>
+                <span className="text-xs text-mut">পেমেন্ট এখনো চালু হয়নি — বই কেনা যাবে না।</span>
+              </span>
             )}
             {owned && <span className="chip">{t('ownedBook')}</span>}
             <button type="button" onClick={onToggleBookmark} className="btn-ghost">

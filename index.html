@@ -7,8 +7,31 @@
     <meta name="description" content="READORA — প্রিমিয়াম ডিজিটাল বই পড়ার প্ল্যাটফর্ম। হাজারো গল্প, উপন্যাস আর কবিতা — বাংলা ও English বই, PDF ও EPUB রিডার, প্রিমিয়াম মেম্বারশিপ।" />
     <meta name="keywords" content="READORA, রিডোরা, বাংলা বই, ebook, PDF reader, EPUB reader, premium books, বাংলাদেশ" />
     <meta name="author" content="READORA" />
-    <meta name="theme-color" content="#177a4c" />
+    <meta id="theme-color" name="theme-color" content="#177a4c" />
+    <!-- C19: apply the saved theme BEFORE first paint, so the page never
+         flashes Ivory first. Same whitelist as src/lib/themes.ts; also
+         sets the matching theme-color (C29). Placed right after the
+         theme-color meta (so the meta exists when it runs) and before
+         any CSS/body content, so it still runs before first paint. -->
+    <script>
+      (function () {
+        var colors = { ivory: '#177a4c', editorial: '#14532d', minimal: '#16a34a', library: '#12994a' };
+        var theme = 'ivory';
+        try {
+          var saved = localStorage.getItem('readora_theme');
+          if (saved === 'ivory' || saved === 'editorial' || saved === 'minimal' || saved === 'library') theme = saved;
+        } catch (e) {}
+        document.documentElement.setAttribute('data-theme', theme);
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', colors[theme]);
+      })();
+    </script>
     <link rel="manifest" href="/manifest.webmanifest" />
+    <!-- C15: Apple touch icon — reuses the existing PWA icon (no new file). -->
+    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="READORA" />
     <meta property="og:type" content="website" />
     <meta property="og:title" content="READORA — প্রতিটি পাতায়, নতুন এক জগৎ" />
     <meta property="og:description" content="হাজারো গল্প, উপন্যাস আর কবিতা — প্রিমিয়াম পড়ার অভিজ্ঞতা, এখন আপনার হাতের মুঠোয়।" />
@@ -19,10 +42,23 @@
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23177a4c'/%3E%3Ctext x='16' y='22' font-size='18' text-anchor='middle' fill='white' font-family='serif'%3E%E0%A6%B0%3C/text%3E%3C/svg%3E" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <!-- B24: fonts load non-blocking — media="print" keeps the stylesheet
+         off the render path (a 2 KB/s connection no longer stalls first
+         paint for seconds); onload switches it to all media. display=swap
+         was already set. Without JS / if onload never fires, the noscript
+         link still loads the fonts. System fonts render until they arrive. -->
     <link
       href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@300;400;500;600;700&family=Noto+Serif+Bengali:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
     />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@300;400;500;600;700&family=Noto+Serif+Bengali:wght@400;500;600;700;800&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
   </head>
   <body>
     <!-- Liquid Glass refraction filters (Apple WWDC25): feTurbulence +

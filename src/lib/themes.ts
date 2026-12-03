@@ -11,28 +11,28 @@ export interface ThemeMeta {
 export const THEMES: ThemeMeta[] = [
   {
     id: 'ivory',
-    nameBn: 'Ivory Paper',
+    nameBn: 'আইভরি পেপার',
     nameEn: 'Ivory Paper',
     descBn: 'উষ্ণ ক্রিম কাগজের অনুভূতি',
     descEn: 'Warm cream paper feel',
   },
   {
     id: 'editorial',
-    nameBn: 'Premium Editorial',
+    nameBn: 'প্রিমিয়াম এডিটোরিয়াল',
     nameEn: 'Premium Editorial',
     descBn: 'গভীর সবুজ সেরিফ সম্পাদকীয় লুক',
     descEn: 'Deep green serif editorial look',
   },
   {
     id: 'minimal',
-    nameBn: 'Minimal Modern',
+    nameBn: 'মিনিমাল মডার্ন',
     nameEn: 'Minimal Modern',
     descBn: 'পরিষ্কার সাদা, সবুজ অ্যাকসেন্ট',
     descEn: 'Clean white with green accents',
   },
   {
     id: 'library',
-    nameBn: 'Minimal Library',
+    nameBn: 'মিনিমাল লাইব্রেরি',
     nameEn: 'Minimal Library',
     descBn: 'লাইব্রেরি-ফার্স্ট হালকা সবুজ',
     descEn: 'Library-first light green',

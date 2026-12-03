@@ -1,3 +1,16 @@
+// sslcommerz-init — Edge Function (deploy-ready, see README §4 ধাপ ৬–৭).
+//
+// Required secrets: SUPABASE_URL, SUPABASE_ANON_KEY,
+// SSLCOMMERZ_STORE_ID, SSLCOMMERZ_STORE_PASS, SSLCOMMERZ_DEMO
+// ('true' = sandbox; 'false' = live — live also needs
+// SSLCOMMERZ_BASE_URL). Optional: VITE_SITE_URL (redirect base;
+// falls back to the request origin). Legacy SSLCZ_STORE_ID /
+// SSLCZ_STORE_PASSWD / SSLCOMMERZ_SANDBOX names still work as fallback.
+//
+// NOTE: payment stays OFF by user decision — this function is only
+// deploy-ready for when selling is enabled later; nothing here turns
+// payment on in the app.
+
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 
 const corsHeaders: Record<string, string> = {
@@ -46,12 +59,15 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
+    const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? ''
+    const anonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? ''
+    if (!supabaseUrl || !anonKey) {
+      return json({ error: 'পেমেন্ট সেট করা হয়নি — SUPABASE_URL / SUPABASE_ANON_KEY secret বসান।' }, 500)
+    }
     const authHeader = req.headers.get('Authorization') ?? ''
-    const supabase = createClient(
-      Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_ANON_KEY') ?? '',
-      { global: { headers: { Authorization: authHeader } } },
-    )
+    const supabase = createClient(supabaseUrl, anonKey, {
+      global: { headers: { Authorization: authHeader } },
+    })
 
     const {
       data: { user },

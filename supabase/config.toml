@@ -13,3 +13,9 @@ max_rows = 1000
 [auth]
 enabled = true
 port = 9999
+
+# Edge Functions: SSLCommerz calls the webhook server-to-server with no
+# JWT, so JWT verification must be OFF for that function only — otherwise
+# every payment callback 401s before the code runs.
+[functions.sslcommerz-webhook]
+verify_jwt = false

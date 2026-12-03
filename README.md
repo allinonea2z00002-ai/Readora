@@ -154,12 +154,15 @@ supabase functions deploy sslcommerz-webhook
 supabase functions deploy book-file-url
 ```
 
+> **লগইনের জন্য যা লাগবে:** `supabase login` ব্রাউজারে Supabase অ্যাকাউন্টে লগইন করতে বলবে। ব্রাউজার লগইন না হলে (বা টার্মিনালে লগইন করতে চাইলে) Supabase Access Token ব্যবহার করুন: [supabase.com/dashboard/account/tokens](https://supabase.com/dashboard/account/tokens) → **Generate new token** → টোকেনটি কপি করে টার্মিনালে `SUPABASE_ACCESS_TOKEN=<টোকেন> supabase link --project-ref <আপনার-প্রজেক্ট-ref>` চালান (টোকেনটি কাউকে পাঠাবেন না, GitHub-এ বসাবেন না)। **CLI ছাড়া Dashboard দিয়ে deploy করতে চাইলে:** Dashboard → **Edge Functions** → ফাংশনের নামে নতুন ফাংশন বানিয়ে `supabase/functions/<নাম>/index.ts` ফাইলের পুরো কোড পেস্ট করুন, তারপর ধাপ ৭-এর secrets গুলো Dashboard → **Edge Functions → Secrets**-এ বসান।
+
 ### ধাপ ৭ — Edge Functions-এর secrets বসান
 
 ফাংশনগুলো যাতে Supabase ও SSLCommerz-এর সাথে কথা বলতে পারে, তার জন্য secrets বসাতে হবে:
 
 ```bash
 supabase secrets set SUPABASE_URL=https://<আপনার-প্রজেক্ট-ref>.supabase.co
+supabase secrets set SUPABASE_ANON_KEY=<আপনার-anon-public-key>
 supabase secrets set SUPABASE_SERVICE_ROLE_KEY=<আপনার-service-role-key>
 supabase secrets set SSLCOMMERZ_STORE_ID=<আপনার-store-id>
 supabase secrets set SSLCOMMERZ_STORE_PASS=<আপনার-store-password>
@@ -167,9 +170,20 @@ supabase secrets set SSLCOMMERZ_DEMO=true
 # live-এ গেলে শুধু তখন: supabase secrets set SSLCOMMERZ_BASE_URL=https://securepay.sslcommerz.com
 ```
 
-> `SUPABASE_SERVICE_ROLE_KEY` শুধু সার্ভার-সাইডে ব্যবহার হয় — এটি কখনো ফ্রন্টএন্ড কোডে বা `VITE_` ভ্যারিয়েবলে দেবেন না।
+> `SUPABASE_SERVICE_ROLE_KEY` শুধু সার্ভার-সাইডে ব্যবহার হয় — এটি কখনো ফ্রন্টএন্ড কোডে বা `VITE_` ভ্যারিয়েবলে দেবেন না। `SUPABASE_ANON_KEY` ছাড়া `verify-premium` ও `book-file-url` চলবে না — `book-file-url/index.ts` এই key দিয়েই লগইন করা ব্যবহারকারীকে চেনে (আগে README-এর এই তালিকায় এটি বাদ গিয়েছিল)।
 
-সব deploy হয়েছে কি না দেখতে: Dashboard → **Edge Functions** — চারটি ফাংশনই তালিকায় দেখা যাবে।
+কোন ফাংশনের কোন secret লাগে:
+
+| ফাংশন | লাগবে |
+|---|---|
+| `verify-premium` | `SUPABASE_URL`, `SUPABASE_ANON_KEY` |
+| `book-file-url` | `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` |
+| `sslcommerz-init` | `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASS`, `SSLCOMMERZ_DEMO` (+ live-এ `SSLCOMMERZ_BASE_URL`; `VITE_SITE_URL` না বসালে request-এর origin ব্যবহৃত হয়) |
+| `sslcommerz-webhook` | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASS`, `SSLCOMMERZ_DEMO` (+ live-এ `SSLCOMMERZ_BASE_URL`) |
+
+> ⚠️ `sslcommerz-webhook`-এর JWT যাচাই **বন্ধ** রাখতে হবে — SSLCommerz সার্ভার থেকে সরাসরি ডাকে, কোনো JWT পাঠায় না; JWT চালু থাকলে প্রতিটি callback 401 হয়ে যাবে। CLI দিয়ে deploy করলে ফাংশনটির `config.toml`-এ `verify_jwt = false` বসান, আর Dashboard দিয়ে deploy করলে ফাংশনের সেটিংসে JWT verification বন্ধ করুন। অন্য তিনটি ফাংশনে JWT চালুই থাকবে (লগইন করা ব্যবহারকারীই ডাকে)।
+
+সব deploy হয়েছে কি না দেখতে: Dashboard → **Edge Functions** — চারটি ফাংশনই তালিকায় দেখা যাবে। যাচাই করতে ব্রাউজারে খুলুন `https://<আপনার-প্রজেক্ট-ref>.supabase.co/functions/v1/verify-premium` — লগইন ছাড়া `401` আসা মানেই ফাংশন চালু আছে (404 আসলে deploy হয়নি)।
 
 ---
 

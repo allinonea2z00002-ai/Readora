@@ -26,9 +26,39 @@
 // `rmode`) from localStorage on mount, so a write here is enough for it.
 
 import { supabase, isSupabaseConfigured } from './supabase'
-import { getAllProgress, setProgress } from './store'
-import { listAllHighlights, listAllNotes } from './highlights'
+import {
+  getAllProgress,
+  getBookmarks,
+  setProgress,
+  pushProgressToServer,
+  syncBookmarkToServer,
+  readPendingOps,
+  removePendingOp,
+  bumpPendingOpAttempts,
+  enqueuePendingOp,
+  type PendingOp,
+} from './store'
+import {
+  listAllHighlights,
+  listAllNotes,
+  pushHighlight,
+  pushHighlightDelete,
+  pushNote,
+  pushNoteUpdate,
+  pushNoteDelete,
+} from './highlights'
 import type { Highlight, Note } from './highlights'
+import {
+  pushShelf,
+  pushShelfRename,
+  pushShelfDelete,
+  pushShelfBookAdd,
+  pushShelfBookRemove,
+} from './shelves'
+import type { Shelf } from './shelves'
+import { pushWishlistUpsert, pushWishlistDelete } from './wishlist'
+import { pushFocusSession } from './focus'
+import type { FocusSession } from './focus'
 import type { ThemeId } from './themes'
 
 export interface ReaderSettings {
@@ -242,16 +272,140 @@ export async function pullUserState(userId: string): Promise<UserState | null> {
 }
 
 /** Push a resume row to the cloud (upsert). Updates the local mirror
- *  first, so local is always the source of truth. Silent on failure. */
-export async function pushUserState(userId: string, state: UserState): Promise<void> {
+ *  first, so local is always the source of truth. B12: on failure the
+ *  row is queued for retry instead of being lost. Returns false when
+ *  the cloud write failed; never throws. */
+export async function pushUserState(userId: string, state: UserState): Promise<boolean> {
   const stamped: UserState = { ...state, user_id: userId, updated_at: new Date().toISOString() }
   writeLocalUserState(stamped)
-  if (!canSync(userId)) return
+  if (!canSync(userId)) return false
   try {
-    await supabase.from('user_state').upsert(toRow(stamped), { onConflict: 'user_id' })
+    const { error } = await supabase.from('user_state').upsert(toRow(stamped), { onConflict: 'user_id' })
+    if (error) {
+      enqueuePendingOp('user-state', userId, { state: stamped }, `user-state:${userId}`)
+      return false
+    }
+    return true
   } catch {
-    // Offline / missing table: the local mirror is the source of truth
-    // until the next sync.
+    enqueuePendingOp('user-state', userId, { state: stamped }, `user-state:${userId}`)
+    return false
+  }
+}
+
+// ------------------------------------------------------------ pending queue
+// B12 — flush the localStorage pending list (see src/lib/store.ts).
+// Runs on login (syncAllOnLogin below) and on the `online` event.
+// Entries are removed only after a successful write; failed ones stay
+// queued and are dropped after MAX_PENDING_ATTEMPTS flushes.
+
+let flushInFlight = false
+let onlineListenerRegistered = false
+
+function registerOnlineFlush(): void {
+  if (onlineListenerRegistered || typeof window === 'undefined') return
+  onlineListenerRegistered = true
+  window.addEventListener('online', () => {
+    if (currentUserId) void flushPendingOps(currentUserId)
+  })
+}
+
+async function executePendingOp(op: PendingOp): Promise<boolean> {
+  const p = (op.payload ?? {}) as Record<string, unknown>
+  const userId = op.userId
+  if (!userId) return false
+  switch (op.kind) {
+    case 'progress': {
+      const b = p as { bookId: string; pct: number; page: number; chapter: number }
+      return pushProgressToServer(userId, b.bookId, {
+        pct: Number(b.pct) || 0,
+        page: Number(b.page) || 0,
+        chapter: Number(b.chapter) || 0,
+      })
+    }
+    case 'bookmark': {
+      const b = p as { bookId: string; bookmarked: boolean }
+      return syncBookmarkToServer(userId, b.bookId, b.bookmarked === true)
+    }
+    case 'user-state': {
+      const state = sanitizeState(p.state)
+      if (!state) return false
+      try {
+        const { error } = await supabase
+          .from('user_state')
+          .upsert(toRow(state), { onConflict: 'user_id' })
+        return !error
+      } catch {
+        return false
+      }
+    }
+    case 'highlight':
+      return pushHighlight(p.highlight as Highlight)
+    case 'highlight-delete':
+      return pushHighlightDelete(String(p.id ?? ''))
+    case 'note':
+      return pushNote(p.note as Note)
+    case 'note-update':
+      return pushNoteUpdate(String(p.id ?? ''), String(p.text ?? ''))
+    case 'note-delete':
+      return pushNoteDelete(String(p.id ?? ''))
+    case 'shelf':
+      return pushShelf(p.shelf as Shelf)
+    case 'shelf-rename':
+      return pushShelfRename(userId, String(p.id ?? ''), String(p.name ?? ''))
+    case 'shelf-delete':
+      return pushShelfDelete(String(p.id ?? ''))
+    case 'shelf-book-add':
+      return pushShelfBookAdd(String(p.shelfId ?? ''), String(p.bookId ?? ''))
+    case 'shelf-book-remove':
+      return pushShelfBookRemove(String(p.shelfId ?? ''), String(p.bookId ?? ''))
+    case 'wishlist-upsert':
+      return pushWishlistUpsert(
+        userId,
+        String(p.bookId ?? ''),
+        typeof p.targetPrice === 'number' ? p.targetPrice : null,
+      )
+    case 'wishlist-delete':
+      return pushWishlistDelete(userId, String(p.bookId ?? ''))
+    case 'focus':
+      return pushFocusSession(p.session as FocusSession)
+    default:
+      return false
+  }
+}
+
+/** Retry every queued write for this user. Returns how many were
+ *  flushed and how many are still queued. Never throws. */
+export async function flushPendingOps(
+  userId: string,
+): Promise<{ flushed: number; remaining: number }> {
+  if (!canSync(userId) || flushInFlight) {
+    return { flushed: 0, remaining: readPendingOps().filter((o) => o.userId === userId).length }
+  }
+  flushInFlight = true
+  let flushed = 0
+  try {
+    const ops = readPendingOps().filter((o) => o.userId === userId)
+    for (const op of ops) {
+      let ok = false
+      try {
+        ok = await executePendingOp(op)
+      } catch {
+        ok = false
+      }
+      if (ok) {
+        removePendingOp(op.id)
+        flushed += 1
+      } else {
+        // Still failing: keep it queued (dropped after too many tries).
+        bumpPendingOpAttempts(op.id)
+      }
+    }
+  } finally {
+    flushInFlight = false
+  }
+  return {
+    flushed,
+    remaining: readPendingOps().filter((o) => o.userId === userId).length,
   }
 }
 
@@ -335,6 +489,17 @@ export async function syncAllOnLogin(userId: string): Promise<SyncResult> {
   }
   if (!canSync(userId)) return base
 
+  // 0. B12: flush any writes that failed while offline (progress,
+  //    bookmarks, highlights, notes, shelves, wishlist, focus) before
+  //    pulling, so the cloud sees this device's latest work first.
+  //    Also registers the `online` retry for future drops.
+  registerOnlineFlush()
+  try {
+    await flushPendingOps(userId)
+  } catch {
+    /* queued writes stay queued */
+  }
+
   // 1. Resume row: latest write wins.
   let remote: UserState | null = null
   try {
@@ -348,8 +513,11 @@ export async function syncAllOnLogin(userId: string): Promise<SyncResult> {
     base.theme = applied.theme
     base.readerSettings = applied.readerSettings
     base.lastSyncedAt = remote.updated_at
-  } else if (local && !remote) {
-    // No cloud row yet (first login on a fresh account): upload ours.
+  } else if (local && (!remote || isNewer(local.updated_at, remote.updated_at))) {
+    // No cloud row yet, or the local mirror is newer (read on this
+    // device while signed out / offline): upload ours. Previously this
+    // only pushed when there was no cloud row at all, so a newer local
+    // resume was silently dropped whenever a stale cloud row existed.
     try {
       await pushUserState(userId, local)
     } catch {
@@ -357,34 +525,83 @@ export async function syncAllOnLogin(userId: string): Promise<SyncResult> {
     }
   }
 
-  // 2. Per-book progress: newer remote position wins per book.
+  // 2. Per-book progress: newest wins per book, in BOTH directions.
+  //    B9: local progress that is newer than the remote row is now
+  //    pushed up (previously only remote-newer rows were applied, so
+  //    reading done on this device never reached another device).
+  //    `reading_progress.book_id` is a books UUID while local keys are
+  //    slugs, so both sides are resolved through the books table.
   try {
     const { data, error } = await supabase
       .from('reading_progress')
       .select('book_id, pct, page, chapter, updated_at')
+      .eq('user_id', userId)
     if (!error && data) {
-      const localAll = getAllProgress()
-      for (const row of data as unknown as {
+      const rows = data as unknown as {
         book_id: string
         pct: number
         page: number
         chapter: number
         updated_at: string
-      }[]) {
-        const mine = localAll[row.book_id]
+      }[]
+      const localAll = getAllProgress()
+      let slugById = new Map<string, string>()
+      const remoteIds = [...new Set(rows.map((r) => r.book_id))]
+      if (remoteIds.length > 0) {
+        const { data: booksData } = await supabase
+          .from('books')
+          .select('id, slug')
+          .in('id', remoteIds)
+        slugById = new Map(
+          ((booksData ?? []) as Array<{ id: string; slug: string }>).map((b) => [b.id, b.slug]),
+        )
+      }
+      const remoteBySlug = new Map<string, (typeof rows)[number]>()
+      for (const row of rows) {
+        const slug = slugById.get(row.book_id)
+        if (slug) remoteBySlug.set(slug, row)
+      }
+      for (const row of rows) {
+        const slug = slugById.get(row.book_id)
+        if (!slug) continue
+        const mine = localAll[slug]
         const remoteTs = new Date(row.updated_at).getTime()
         const localTs = mine?.ts ?? 0
         if (!mine || (Number.isFinite(remoteTs) && remoteTs > localTs)) {
-          setProgress(row.book_id, {
+          setProgress(slug, {
             pct: clamp(Number(row.pct) || 0, 0, 1),
             page: Math.max(0, Number(row.page) || 0),
             chapter: Math.max(0, Number(row.chapter) || 0),
           })
         }
       }
+      for (const [slug, mine] of Object.entries(localAll)) {
+        const remoteRow = remoteBySlug.get(slug)
+        const localTs = mine?.ts ?? 0
+        const remoteTs = remoteRow ? new Date(remoteRow.updated_at).getTime() : 0
+        if (!remoteRow || (Number.isFinite(localTs) && localTs > remoteTs)) {
+          await pushProgressToServer(userId, slug, {
+            pct: clamp(Number(mine.pct) || 0, 0, 1),
+            page: Math.max(0, Number(mine.page) || 0),
+            chapter: Math.max(0, Number(mine.chapter) || 0),
+          })
+        }
+      }
     }
   } catch {
     /* local progress is the source of truth */
+  }
+
+  // 2b. Bookmarks (B11): local bookmarks that never reached the server
+  //     (toggled offline, or before the server mirror existed) are
+  //     upserted now. Additive only — server rows are never deleted
+  //     from here; un-bookmarking syncs through toggleBookmark.
+  try {
+    for (const slug of getBookmarks()) {
+      await syncBookmarkToServer(userId, slug, true)
+    }
+  } catch {
+    /* local bookmarks are untouched */
   }
 
   // 3. Highlights + notes: the list calls merge local + remote; write

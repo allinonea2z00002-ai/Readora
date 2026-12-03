@@ -1,3 +1,15 @@
+// book-file-url — Edge Function (deploy-ready, see README §4 ধাপ ৬–৭).
+//
+// Required secrets: SUPABASE_URL, SUPABASE_ANON_KEY (caller auth),
+// SUPABASE_SERVICE_ROLE_KEY (server-side file lookup + signed URLs).
+//
+// Premium rule (A4 fix): the premium gate below counts ONLY
+// `item_type = 'plan'` / `'reward'` purchases. A single-book purchase
+// never counts as premium; it unlocks ONLY that exact book, via the
+// owned-book fallback (`item_type = 'book'` + `book_id` = this book)
+// further down — that fallback is the intended single-book unlock and
+// is intentionally kept.
+
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 
 const corsHeaders: Record<string, string> = {
@@ -24,15 +36,22 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
+    // A1: fail fast with a clear 500 when secrets are missing, instead
+    // of a misleading 401 / silent fallback to sample text.
+    const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? ''
+    const anonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? ''
+    const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+    if (!supabaseUrl || !anonKey || !serviceRoleKey) {
+      return json({ error: 'ফাংশন সেট করা হয়নি — সিক্রেট (SUPABASE_URL / SUPABASE_ANON_KEY / SUPABASE_SERVICE_ROLE_KEY) বসান।' }, 500)
+    }
+
     // 1. Authenticate the caller via JWT. No anonymous file access: without
     //    a valid session there is no signed URL (the reader falls back to
     //    the built-in sample text instead).
     const authHeader = req.headers.get('Authorization') ?? ''
-    const supabase = createClient(
-      Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_ANON_KEY') ?? '',
-      { global: { headers: { Authorization: authHeader } } },
-    )
+    const supabase = createClient(supabaseUrl, anonKey, {
+      global: { headers: { Authorization: authHeader } },
+    })
 
     const {
       data: { user },
@@ -63,10 +82,7 @@ Deno.serve(async (req: Request) => {
     //    books table and signs the URL. It bypasses RLS, so the removal of
     //    the direct client read policy on the `book-files` bucket in
     //    002_rls.sql does not affect this function.
-    const service = createClient(
-      Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',
-    )
+    const service = createClient(supabaseUrl, serviceRoleKey)
 
     const { data: book, error: bookError } = await service
       .from('books')
@@ -90,16 +106,20 @@ Deno.serve(async (req: Request) => {
     }
 
     // 4. Premium gate — same completed-purchase check as verify-premium:
-    //    a `completed` purchase whose valid_until is null (lifetime) or in
-    //    the future. Free books need no purchase. A completed single-book
-    //    purchase (item_type = 'book', book_id = this book) also unlocks
-    //    the file, even without Premium (Feature 7).
+    //    a `completed` PLAN or REWARD purchase whose valid_until is null
+    //    (lifetime) or in the future. Free books need no purchase.
+    //    A4: single-book purchases (item_type = 'book') are EXCLUDED
+    //    here — a ৳49 book must not unlock all premium books. The
+    //    owned-book fallback below (this exact book bought on its own)
+    //    is the only way a book purchase unlocks a file, and only
+    //    that one book.
     if (book.tier === 'premium') {
       const { data, error } = await supabase
         .from('purchases')
         .select('valid_until, plans(slug)')
         .eq('user_id', user.id)
         .eq('status', 'completed')
+        .in('item_type', ['plan', 'reward'])
         .order('valid_until', { ascending: false, nullsFirst: true })
 
       if (error) {

@@ -19,6 +19,26 @@ const AppContext = createContext<AppContextValue | null>(null)
 
 const LANG_KEY = 'readora_lang'
 
+/** Accent colour per theme (C29) — mirrors the --acc values in
+ *  src/index.css and the pre-paint script in index.html. The
+ *  theme-color meta drives the browser chrome / PWA status bar. */
+const THEME_COLORS: Record<ThemeId, string> = {
+  ivory: '#177a4c',
+  editorial: '#14532d',
+  minimal: '#16a34a',
+  library: '#12994a',
+}
+
+function syncThemeColor(theme: ThemeId): void {
+  try {
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute('content', THEME_COLORS[theme])
+  } catch {
+    // ignore — the pre-paint script in index.html already set a default
+  }
+}
+
 function getSavedLang(): Lang {
   try {
     const saved = localStorage.getItem(LANG_KEY)
@@ -37,6 +57,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     applyTheme(theme)
+    syncThemeColor(theme)
   }, [theme])
 
   useEffect(() => {

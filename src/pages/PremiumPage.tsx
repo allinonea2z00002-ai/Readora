@@ -37,6 +37,13 @@ const BENEFITS = [
   { titleKey: 'b4', subKey: 'b4s' },
 ]
 
+// Audit C10 + user decision 2026-12-02: NO payment, not selling yet —
+// never enable payment. While this is false every buy/choose button
+// on this page stays disabled with a Bengali note; no payment flow is
+// wired. Flip this to true only when the user explicitly says selling
+// starts (and A4 — one-book purchase unlocking all premium — is fixed).
+const PAYMENT_ENABLED = false
+
 export default function PremiumPage() {
   const { t, lang, toast, theme } = useApp()
   const { isPremium } = useAuth()
@@ -200,7 +207,7 @@ export default function PremiumPage() {
               <button
                 type="button"
                 onClick={() => void onChoosePlan(plan.id)}
-                disabled={busyPlan !== null}
+                disabled={!PAYMENT_ENABLED || busyPlan !== null}
                 className={`${plan.best ? 'btn-gold' : 'btn-ghost'} mt-5 w-full`}
               >
                 {busyPlan === plan.id ? t('loading') : t('choosePlan')}

@@ -19,6 +19,7 @@ import StatCard from './StatCard'
 import {
   computeReadingStats,
   readLocalProgressEntries,
+  type BookRef,
   type FocusSessionLike,
   type ProgressEntry,
 } from '../lib/readingStats'
@@ -45,9 +46,14 @@ interface ReadingStatsProps {
   /** Signed-in user id, or null for guests. Focus sessions are
    *  local-first, so guests still get their on-device focus minutes. */
   userId?: string | null
+  /** A5 — the live book list (page counts + categories) from the DB,
+   *  passed by DashboardPage. Falls back to the offline demo list only
+   *  when the caller does not supply one, so stats for new DB books
+   *  are no longer silently dropped. */
+  books?: BookRef[]
 }
 
-export default function ReadingStats({ progress, userId }: ReadingStatsProps) {
+export default function ReadingStats({ progress, userId, books }: ReadingStatsProps) {
   const { lang, theme } = useApp()
   const tx = useT()
   const [view, setView] = useState<'week' | 'month'>('week')
@@ -79,8 +85,8 @@ export default function ReadingStats({ progress, userId }: ReadingStatsProps) {
   }, [userId])
 
   const stats = useMemo(
-    () => computeReadingStats(entries, BOOKS, focusSessions),
-    [entries, focusSessions],
+    () => computeReadingStats(entries, books ?? BOOKS, focusSessions),
+    [entries, books, focusSessions],
   )
 
   const locale = lang === 'bn' ? 'bn-BD' : 'en-US'

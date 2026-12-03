@@ -205,7 +205,11 @@ export default function BookDetailsPage() {
     return <div className="py-16 text-center text-mut">{t('loading')}</div>
   }
 
-  if (!book || !id) {
+  // Trash (soft delete): a trashed book shows the same "not found" UI
+  // as a missing book — e.g. opened by a direct link / bookmark. The
+  // catalog already filters trashed rows out, so this is the guard for
+  // any trashed book that still reaches the page. No new error page.
+  if (!book || !id || book.deletedAt) {
     return (
       <div>
         <EmptyState title={t('notFound')} sub={t('bookNotFound')} />

@@ -551,6 +551,9 @@ export async function syncAllOnLogin(userId: string): Promise<SyncResult> {
         const { data: booksData } = await supabase
           .from('books')
           .select('id, slug')
+          // Trash (soft delete): progress on a trashed book does not
+          // sync back as a live book (unmapped rows are skipped below).
+          .is('deleted_at', null)
           .in('id', remoteIds)
         slugById = new Map(
           ((booksData ?? []) as Array<{ id: string; slug: string }>).map((b) => [b.id, b.slug]),

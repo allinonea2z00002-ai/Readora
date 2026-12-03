@@ -179,6 +179,8 @@ async function fetchBookMap(): Promise<Map<string, BookMini>> {
   const { data, error } = await supabase
     .from('books')
     .select('id, slug, title, author')
+    // Trash (soft delete): trashed books never appear as club books.
+    .is('deleted_at', null)
   if (error) {
     console.error('clubs: failed to load book map', error.message)
     return map

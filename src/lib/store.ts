@@ -72,6 +72,9 @@ export async function resolveBookUuid(slug: string): Promise<string | null> {
       .from('books')
       .select('id')
       .eq('slug', slug)
+      // Trash (soft delete): a trashed book has no usable uuid — its
+      // bookmarks / progress must not sync to the server any more.
+      .is('deleted_at', null)
       .maybeSingle()
     const id = !error && data ? (data as { id: string }).id : null
     uuidCache.set(slug, id)

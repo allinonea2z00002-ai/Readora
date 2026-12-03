@@ -86,11 +86,18 @@ Deno.serve(async (req: Request) => {
 
     const { data: book, error: bookError } = await service
       .from('books')
-      .select('id, slug, tier, file_path, audio_url')
+      .select('id, slug, tier, file_path, audio_url, deleted_at')
       .eq('slug', bookId)
       .single()
     if (bookError || !book) {
       return json({ error: 'বইয়ের ফাইল পাওয়া যায়নি।' }, 404)
+    }
+
+    // Trash (soft delete): a trashed book's file — book or audio — is
+    // never signed, even for a premium / owning reader. 410 Gone: the
+    // book existed and was deliberately removed.
+    if ((book as { deleted_at?: string | null }).deleted_at) {
+      return json({ error: 'বইটি সরিয়ে ফেলা হয়েছে।' }, 410)
     }
 
     // Batch 2 — audio: kind 'audio' signs books.audio_url instead of

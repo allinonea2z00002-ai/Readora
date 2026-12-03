@@ -78,6 +78,9 @@ export async function isBookOwned(userId: string, bookSlug: string): Promise<boo
     .from('books')
     .select('id')
     .eq('slug', bookSlug)
+    // Trash (soft delete): a trashed book is never "owned" any more, so
+    // ownership alone can no longer unlock it in the reader gate.
+    .is('deleted_at', null)
     .maybeSingle()
   const bookId = (book as { id?: string } | null)?.id
   if (!bookId) return false

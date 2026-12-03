@@ -22,8 +22,25 @@ import { isSupabaseConfigured, supabase } from './supabase'
 export type Category = { bn: string; en: string }
 
 // NOTE: file_path is deliberately absent from this select list.
+// Trash (soft delete): deleted_at is selected so the mapped Book
+// carries it (Book.deletedAt) — NULL / absent = live, set = trashed.
 const BOOK_COLUMNS =
-  'slug, title, author, lang, format, tier, pages, rating, rating_count, year, featured, trend, cover_c1, cover_c2, cover_pat, cover_orn, desc_bn, desc_en, price_bdt, cover_url, status, audio_url, publisher_id, is_children, series_id, volume_no, categories(name_bn, name_en)'
+  'slug, title, author, lang, format, tier, pages, rating, rating_count, year, featured, trend, cover_c1, cover_c2, cover_pat, cover_orn, desc_bn, desc_en, price_bdt, cover_url, status, audio_url, publisher_id, is_children, series_id, volume_no, deleted_at, categories(name_bn, name_en)'
+
+// Same list without deleted_at — used only as a pre-migration fallback
+// (see isMissingDeletedAtColumn below): before migration 018 is run,
+// PostgREST rejects any query mentioning the unknown column, so the
+// retry must not select or filter on it either.
+const BOOK_COLUMNS_LEGACY = BOOK_COLUMNS.replace(', deleted_at,', ',')
+
+/** True when a Supabase error means the live DB predates migration 018
+ *  (no deleted_at column yet) — PostgREST 42703 "column does not exist". */
+function isMissingDeletedAtColumn(error: { message?: string; code?: string } | null): boolean {
+  if (!error) return false
+  const msg = error.message ?? ''
+  if (!/deleted_at/i.test(msg)) return false
+  return error.code === '42703' || /column|does not exist|schema cache/i.test(msg)
+}
 
 interface CategoryEmbedded {
   name_bn: string
@@ -57,6 +74,7 @@ interface BookRow {
   is_children: boolean | null
   series_id: string | null
   volume_no: number | null
+  deleted_at: string | null
   categories: CategoryEmbedded | CategoryEmbedded[] | null
 }
 
@@ -137,6 +155,10 @@ function mapBookRow(row: BookRow): Book {
     // Batch 3, feature 4: series membership (migration 011).
     seriesId: row.series_id ?? undefined,
     volumeNo: row.volume_no ?? undefined,
+    // Trash (soft delete): a set deleted_at means trashed. The DB
+    // returns NULL for live books and the offline fallback has no such
+    // field at all, so undefined here counts as live (`!deletedAt`).
+    deletedAt: row.deleted_at ?? undefined,
   }
 }
 
@@ -181,19 +203,45 @@ export async function fetchBooksResult(): Promise<{
   error: string | null
 }> {
   if (!isSupabaseConfigured()) return { books: [...BOOKS], error: null }
-  const { data, error } = await supabase
+  // Trash filter first; if the live DB predates migration 018 (no
+  // deleted_at column yet), PostgREST errors — retry without the filter
+  // so the storefront keeps working until the user runs 018 (nothing
+  // can be trashed yet anyway, so the unfiltered list is correct).
+  let query = supabase
     .from('books')
     .select(BOOK_COLUMNS)
     // Feature 5 follow-up: author uploads start 'pending' and must stay
     // hidden from the storefront until an admin approves them (the books
     // table has a public-read policy, so the filter has to live here).
     .eq('status', 'approved')
+    // Trash (soft delete): trashed books never appear in the storefront.
+    .is('deleted_at', null)
     .order('trend', { ascending: false })
+  const first = await query
+  // unknown: the filtered and legacy selects infer different row types.
+  let data: unknown = first.data
+  let error = first.error
+  if (error && isMissingDeletedAtColumn(error)) {
+    const legacy = await supabase
+      .from('books')
+      .select(BOOK_COLUMNS_LEGACY)
+      .eq('status', 'approved')
+      .order('trend', { ascending: false })
+    data = legacy.data
+    error = legacy.error
+  }
   if (error) {
     console.error('catalog: failed to load books from Supabase', error.message)
     return { books: [], error: error.message }
   }
-  return { books: ((data ?? []) as unknown as BookRow[]).map(mapBookRow), error: null }
+  // Defense in depth: the SQL filter above already excludes trashed
+  // rows — a missing deleted_at (offline fallback) counts as live.
+  return {
+    books: ((data ?? []) as unknown as BookRow[])
+      .map(mapBookRow)
+      .filter((b) => !b.deletedAt),
+    error: null,
+  }
 }
 
 export async function fetchBooks(): Promise<Book[]> {
@@ -203,19 +251,38 @@ export async function fetchBooks(): Promise<Book[]> {
 export async function fetchBookBySlug(slug: string): Promise<Book | null> {
   if (!slug) return null
   if (!isSupabaseConfigured()) return BOOKS.find((b) => b.id === slug) ?? null
-  const { data, error } = await supabase
+  // Same Trash filter as fetchBooks; same pre-018 retry (see above).
+  const filtered = await supabase
     .from('books')
     .select(BOOK_COLUMNS)
     .eq('slug', slug)
     // Same storefront filter as fetchBooks: pending/rejected author
     // uploads must not open, even by direct slug.
     .eq('status', 'approved')
+    // Trash (soft delete): a trashed book must not open, even by a
+    // direct link / bookmark.
+    .is('deleted_at', null)
     .maybeSingle()
+  // unknown: the filtered and legacy selects infer different row types.
+  let data: unknown = filtered.data
+  let error = filtered.error
+  if (error && isMissingDeletedAtColumn(error)) {
+    const legacy = await supabase
+      .from('books')
+      .select(BOOK_COLUMNS_LEGACY)
+      .eq('slug', slug)
+      .eq('status', 'approved')
+      .maybeSingle()
+    data = legacy.data
+    error = legacy.error
+  }
   if (error || !data) {
     if (error) console.error('catalog: failed to load book', slug, error.message)
     return null
   }
-  return mapBookRow(data as unknown as BookRow)
+  const book = mapBookRow(data as unknown as BookRow)
+  // Defense in depth: a missing deleted_at (offline fallback) is live.
+  return book.deletedAt ? null : book
 }
 
 export async function fetchCategoriesResult(): Promise<{

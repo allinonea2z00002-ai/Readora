@@ -106,6 +106,10 @@ export async function resolveBookUuid(slug: string): Promise<string | null> {
     .from('books')
     .select('id')
     .eq('slug', slug)
+    // Trash (soft delete): a trashed book resolves to no uuid, so its
+    // reviews / characters / summaries / quizzes / club book (all of
+    // which reuse this resolver) stay hidden and un-submittable.
+    .is('deleted_at', null)
     .maybeSingle()
   if (error || !data) return null
   return (data as { id: string }).id

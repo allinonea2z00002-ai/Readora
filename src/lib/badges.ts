@@ -135,6 +135,9 @@ async function mergedProgress(userId: string | null): Promise<ProgressLike[]> {
       const { data: booksData } = await supabase
         .from('books')
         .select('id, slug')
+        // Trash (soft delete): progress on a trashed book must not
+        // count toward badges (unmapped ids are skipped below).
+        .is('deleted_at', null)
         .in('id', ids)
       slugById = new Map(
         ((booksData ?? []) as Array<{ id: string; slug: string }>).map((b) => [b.id, b.slug]),

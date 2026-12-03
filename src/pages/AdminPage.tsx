@@ -81,6 +81,41 @@ function normalizeAdminBook(b: unknown): AdminBook | null {
   }
 }
 
+// Book Trash (018_book_trash.sql): a trashed book is a live book with
+// deleted_at set. TRASH_RETENTION_DAYS must match the pg_cron purge
+// (`deleted_at < now() - interval '30 days'`) and the lazy purge below.
+interface TrashedBook extends AdminBook {
+  deleted_at: string
+  status: string
+}
+
+const TRASH_RETENTION_DAYS = 30
+
+function normalizeTrashedBook(b: unknown): TrashedBook | null {
+  const base = normalizeAdminBook(b)
+  if (!base) return null
+  const r = b as Record<string, unknown>
+  const deletedAt = String(r.deleted_at ?? '')
+  if (!deletedAt) return null
+  return { ...base, deleted_at: deletedAt, status: String(r.status ?? 'approved') }
+}
+
+/** Whole days left before the 30-day permanent purge (0 once overdue). */
+function trashDaysLeft(deletedAt: string): number {
+  const ms = Date.now() - new Date(deletedAt).getTime()
+  const days = Number.isFinite(ms) ? Math.floor(ms / 86400000) : 0
+  return Math.max(0, TRASH_RETENTION_DAYS - days)
+}
+
+/** True when Supabase says the deleted_at column is not in the schema
+ *  yet (migration 018 not applied) — PostgREST PGRST204. */
+function isMissingColumnError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false
+  if (err.code === 'PGRST204' || err.code === '42703') return true
+  const msg = err.message ?? ''
+  return /deleted_at/i.test(msg) && /column|schema cache/i.test(msg)
+}
+
 function normalizeAdminPlan(p: unknown): AdminPlan | null {
   if (!p || typeof p !== 'object') return null
   const r = p as Record<string, unknown>
@@ -163,17 +198,34 @@ export default function AdminPage() {
   const [authorApps, setAuthorApps] = useState<AuthorApplication[]>([])
   const [pendingBooks, setPendingBooks] = useState<AuthorBook[]>([])
   const [payouts, setPayouts] = useState<PayoutRequest[]>([])
-  const [toast, setToast] = useState<string | null>(null)
+  // Toast with an optional action button (e.g. Trash undo — "ফিরিয়ে আনুন").
+  // Plain showToast() callers are unchanged; action toasts stay up longer
+  // (8 s) so the admin has time to tap the action.
+  const [toast, setToast] = useState<{ text: string; actionLabel?: string; onAction?: () => void } | null>(null)
   const [catNameBn, setCatNameBn] = useState('')
   const [catNameEn, setCatNameEn] = useState('')
   const [catSlug, setCatSlug] = useState('')
   const [addingCat, setAddingCat] = useState(false)
   const toastTimer = useRef<number | null>(null)
 
+  // Book Trash: trashed rows, plus which row is mid-confirm.
+  // (Two-step confirms are per-row state, so only one row can be
+  // confirming at a time and a stray tap never deletes anything.)
+  const [trash, setTrash] = useState<TrashedBook[]>([])
+  const [trashLoaded, setTrashLoaded] = useState(false)
+  const [confirmDeleteSlug, setConfirmDeleteSlug] = useState<string | null>(null)
+  const [confirmPurgeSlug, setConfirmPurgeSlug] = useState<string | null>(null)
+
   function showToast(msg: string) {
-    setToast(msg)
+    setToast({ text: msg })
     if (toastTimer.current) window.clearTimeout(toastTimer.current)
     toastTimer.current = window.setTimeout(() => setToast(null), 4000)
+  }
+
+  function showToastWithAction(msg: string, actionLabel: string, onAction: () => void) {
+    setToast({ text: msg, actionLabel, onAction })
+    if (toastTimer.current) window.clearTimeout(toastTimer.current)
+    toastTimer.current = window.setTimeout(() => setToast(null), 8000)
   }
 
   useEffect(() => {
@@ -220,7 +272,7 @@ export default function AdminPage() {
     let alive = true
     ;(async () => {
       try {
-        const [liveBooks, usersRes, plansRes, catsRes] = await Promise.all([
+        const [liveBooks, usersRes, plansRes, catsRes, trashedSlugs] = await Promise.all([
           fetchBooks(),
           supabase
             .from('profiles')
@@ -228,6 +280,10 @@ export default function AdminPage() {
             .order('created_at', { ascending: false }),
           supabase.from('plans').select('slug, name_bn, name_en, price_bdt').order('price_bdt'),
           supabase.from('categories').select('id, slug, name_bn, name_en').order('name_bn'),
+          // Trash loads with the books: the lazy purge runs first, then
+          // the trashed slugs filter the table (fetchBooks() itself has
+          // no deleted_at filter — it is shared with the storefront).
+          loadTrash(),
         ])
         if (!alive) return
         // Real DB list (audit A5) — replaces the list wholesale, even
@@ -237,7 +293,10 @@ export default function AdminPage() {
         setBooks(
           (liveBooks as unknown[])
             .map(normalizeAdminBook)
-            .filter((b): b is AdminBook => b !== null),
+            .filter((b): b is AdminBook => b !== null)
+            // Only non-deleted books: filter deleted_at is null
+            // (via the trashed slugs from loadTrash() above).
+            .filter((b) => !trashedSlugs.has(b.slug)),
         )
         if (!usersRes.error && usersRes.data) {
           setUsers(usersRes.data as AdminUser[])
@@ -406,6 +465,141 @@ export default function AdminPage() {
     } else {
       showToast(tx('priceUpdated', 'দাম আপডেট হয়েছে'))
     }
+  }
+
+  // ---------------------------------------------------------- Book Trash
+  // Lazy purge + Trash list. Runs whenever the Trash section loads
+  // (admin page mount): FIRST permanently delete books trashed more
+  // than 30 days ago, THEN list what is left. The pg_cron job in
+  // 018 does the same nightly; this is the safety net for when the
+  // admin opens Trash between cron runs (or pg_cron is not enabled).
+  // Returns the trashed slugs so the books table can hide them even
+  // though fetchBooks() (catalog, shared with the storefront) has no
+  // deleted_at filter.
+  async function loadTrash(): Promise<Set<string>> {
+    if (!isSupabaseConfigured()) return new Set()
+    const cutoff = new Date(Date.now() - TRASH_RETENTION_DAYS * 86400000).toISOString()
+    const purgeRes = await supabase.from('books').delete().lt('deleted_at', cutoff)
+    if (purgeRes.error) {
+      if (isMissingColumnError(purgeRes.error)) {
+        showToast(tx('trashNotReady', 'ট্র্যাশ সুবিধা এখনো চালু হয়নি — ডাটাবেস আপডেট (018) চালানো হয়নি।'))
+        return new Set()
+      }
+      showToast(purgeRes.error.message)
+      // Fall through: the list below still runs, so trashed books are
+      // at least hidden from the books table even if the purge failed.
+    }
+    const { data, error } = await supabase
+      .from('books')
+      .select('slug, title, author, tier, price_bdt, status, deleted_at')
+      .not('deleted_at', 'is', null)
+      .order('deleted_at', { ascending: false })
+    if (error) {
+      if (isMissingColumnError(error)) {
+        showToast(tx('trashNotReady', 'ট্র্যাশ সুবিধা এখনো চালু হয়নি — ডাটাবেস আপডেট (018) চালানো হয়নি।'))
+      } else {
+        showToast(error.message)
+      }
+      return new Set()
+    }
+    const rows = ((data ?? []) as unknown[])
+      .map(normalizeTrashedBook)
+      .filter((b): b is TrashedBook => b !== null)
+    setTrash(rows)
+    setTrashLoaded(true)
+    return new Set(rows.map((r) => r.slug))
+  }
+
+  // Step 2 of the books-table delete: soft delete (deleted_at = now),
+  // remove from the list, and offer an undo toast ("ফিরিয়ে আনুন").
+  async function softDeleteBook(book: AdminBook) {
+    setConfirmDeleteSlug(null)
+    const nowIso = new Date().toISOString()
+    // fetchBooks() only returns approved books, so a book deleted from
+    // this table is approved — restore puts it back in the table.
+    const trashed: TrashedBook = { ...book, deleted_at: nowIso, status: 'approved' }
+    if (!isSupabaseConfigured()) {
+      setBooks((prev) => prev.filter((b) => b.slug !== book.slug))
+      setTrash((prev) => [trashed, ...prev])
+      showToastWithAction(
+        tx('bookTrashed', `‘${book.title}’ ট্র্যাশে গেছে।`),
+        tx('restore', 'ফিরিয়ে আনুন'),
+        () => void restoreBook(trashed),
+      )
+      return
+    }
+    const { error } = await supabase
+      .from('books')
+      .update({ deleted_at: nowIso })
+      .eq('slug', book.slug)
+    if (error) {
+      showToast(
+        isMissingColumnError(error)
+          ? tx('trashNotReady', 'ট্র্যাশ সুবিধা এখনো চালু হয়নি — ডাটাবেস আপডেট (018) চালানো হয়নি।')
+          : error.message,
+      )
+      return
+    }
+    setBooks((prev) => prev.filter((b) => b.slug !== book.slug))
+    setTrash((prev) => [trashed, ...prev])
+    showToastWithAction(
+      tx('bookTrashed', `‘${book.title}’ ট্র্যাশে গেছে।`),
+      tx('restore', 'ফিরিয়ে আনুন'),
+      () => void restoreBook(trashed),
+    )
+  }
+
+  // Restore a trashed book (deleted_at = null). Only approved books go
+  // back into the books table — a trashed pending author upload stays
+  // out of it until an admin approves it.
+  async function restoreBook(t: TrashedBook) {
+    const backToTable = (prev: AdminBook[]): AdminBook[] =>
+      prev.some((b) => b.slug === t.slug)
+        ? prev
+        : [...prev, { slug: t.slug, title: t.title, author: t.author, tier: t.tier, priceBdt: t.priceBdt }]
+    if (!isSupabaseConfigured()) {
+      setTrash((prev) => prev.filter((x) => x.slug !== t.slug))
+      setBooks(backToTable)
+      showToast(tx('bookRestored', `‘${t.title}’ ফিরিয়ে আনা হয়েছে।`))
+      return
+    }
+    const { error } = await supabase
+      .from('books')
+      .update({ deleted_at: null })
+      .eq('slug', t.slug)
+    if (error) {
+      showToast(
+        isMissingColumnError(error)
+          ? tx('trashNotReady', 'ট্র্যাশ সুবিধা এখনো চালু হয়নি — ডাটাবেস আপডেট (018) চালানো হয়নি।')
+          : error.message,
+      )
+      return
+    }
+    setTrash((prev) => prev.filter((x) => x.slug !== t.slug))
+    if (t.status === 'approved') setBooks(backToTable)
+    showToast(tx('bookRestored', `‘${t.title}’ ফিরিয়ে আনা হয়েছে।`))
+  }
+
+  // Step 2 of the Trash permanent delete: hard DELETE. No undo —
+  // the row's own two-step confirm says so before this runs.
+  async function purgeBook(t: TrashedBook) {
+    setConfirmPurgeSlug(null)
+    if (!isSupabaseConfigured()) {
+      setTrash((prev) => prev.filter((x) => x.slug !== t.slug))
+      showToast(tx('bookPurged', `‘${t.title}’ চিরতরে মুছে ফেলা হয়েছে।`))
+      return
+    }
+    const { error } = await supabase.from('books').delete().eq('slug', t.slug)
+    if (error) {
+      showToast(
+        isMissingColumnError(error)
+          ? tx('trashNotReady', 'ট্র্যাশ সুবিধা এখনো চালু হয়নি — ডাটাবেস আপডেট (018) চালানো হয়নি।')
+          : error.message,
+      )
+      return
+    }
+    setTrash((prev) => prev.filter((x) => x.slug !== t.slug))
+    showToast(tx('bookPurged', `‘${t.title}’ চিরতরে মুছে ফেলা হয়েছে।`))
   }
 
   // Auto features — rule-based, not AI (see src/lib/characterAuto.ts
@@ -688,8 +882,22 @@ export default function AdminPage() {
       </p>
 
       {toast && (
-        <div role="status" className="mt-4 rounded-lg bg-ink px-4 py-3 text-sm text-bg">
-          {toast}
+        <div role="status" className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-ink px-4 py-3 text-sm text-bg">
+          <span>{toast.text}</span>
+          {toast.actionLabel && toast.onAction && (
+            <button
+              type="button"
+              className="shrink-0 rounded-full bg-bg px-3 py-1 text-xs font-bold text-ink"
+              onClick={() => {
+                const action = toast.onAction
+                setToast(null)
+                if (toastTimer.current) window.clearTimeout(toastTimer.current)
+                action?.()
+              }}
+            >
+              {toast.actionLabel}
+            </button>
+          )}
         </div>
       )}
 
@@ -761,15 +969,145 @@ export default function AdminPage() {
                   </span>
                 </td>
                 <td className="px-4 py-3">
-                  <button type="button" className="btn btn-ghost" onClick={() => void toggleTier(b)}>
-                    {b.tier === 'premium' ? tx('makeFree', 'ফ্রি করুন') : tx('makePremium', 'প্রিমিয়াম করুন')}
-                  </button>
+                  {confirmDeleteSlug === b.slug ? (
+                    <span className="flex flex-col gap-2">
+                      <span className="text-xs font-medium">
+                        {tx('deleteConfirm', 'নিশ্চিত করুন — ট্র্যাশে যাবে?')}
+                      </span>
+                      <span className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          className="btn btn-ghost !px-3 !py-1 text-xs text-red-600"
+                          onClick={() => void softDeleteBook(b)}
+                        >
+                          {tx('moveToTrash', 'ট্র্যাশে পাঠান')}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost !px-3 !py-1 text-xs"
+                          onClick={() => setConfirmDeleteSlug(null)}
+                        >
+                          {tx('cancel', 'বাতিল')}
+                        </button>
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="flex flex-wrap items-center gap-2">
+                      <button type="button" className="btn btn-ghost" onClick={() => void toggleTier(b)}>
+                        {b.tier === 'premium' ? tx('makeFree', 'ফ্রি করুন') : tx('makePremium', 'প্রিমিয়াম করুন')}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost text-red-600"
+                        onClick={() => setConfirmDeleteSlug(b.slug)}
+                      >
+                        {tx('deleteBook', 'মুছুন')}
+                      </button>
+                    </span>
+                  )}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+
+      {/* Trash — soft-deleted books, auto-purged after 30 days. */}
+      <h2 className="mt-8 text-lg font-bold">{tx('trash', 'ট্র্যাশ')}</h2>
+      <p className="mt-1 text-sm text-mut">
+        {tx(
+          'trashSub',
+          'মুছে ফেলা বই ৩০ দিন ট্র্যাশে থাকে, তারপর চিরতরে মুছে যায়। ফিরিয়ে আনলে আবার লাইব্রেরিতে দেখা যাবে।',
+        )}
+      </p>
+      {trash.length === 0 ? (
+        <p className="mt-3 text-sm text-mut">
+          {isSupabaseConfigured() && !trashLoaded
+            ? tx('loading', 'লোড হচ্ছে…')
+            : tx('trashEmpty', 'ট্র্যাশ খালি — মুছে ফেলা বই এখানে আসবে।')}
+        </p>
+      ) : (
+        <div className={tableWrapCls}>
+          <table className="w-full min-w-[520px] text-left text-sm">
+            <thead>
+              <tr className="border-b border-line text-mut">
+                <th className="px-4 py-3 font-medium">{tx('title', 'শিরোনাম')}</th>
+                <th className="px-4 py-3 font-medium">{tx('trashDeletedOn', 'মোছার তারিখ')}</th>
+                <th className="px-4 py-3 font-medium">{tx('trashDaysLeft', 'বাকি দিন')}</th>
+                <th className="px-4 py-3 font-medium">{tx('action', 'পরিবর্তন')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {trash.map((t) => (
+                <tr key={t.slug} className="border-b border-line last:border-0">
+                  <td className="px-4 py-3 font-medium">
+                    {t.title}
+                    <div className="text-xs font-normal text-mut">{t.author}</div>
+                  </td>
+                  <td className="px-4 py-3 text-mut">
+                    {new Date(t.deleted_at).toLocaleDateString('bn-BD', {
+                      day: 'numeric',
+                      month: 'short',
+                      year: 'numeric',
+                    })}
+                  </td>
+                  <td className="px-4 py-3">
+                    {tx(
+                      'trashDaysLeftText',
+                      `আর ${trashDaysLeft(t.deleted_at).toLocaleString('bn-BD')} দিন বাকি`,
+                    )}
+                  </td>
+                  <td className="px-4 py-3">
+                    {confirmPurgeSlug === t.slug ? (
+                      <span className="flex flex-col gap-2">
+                        <span className="text-xs font-medium">
+                          {tx(
+                            'purgeConfirm',
+                            `‘${t.title}’ চিরতরে মুছে যাবে — আর ফেরানো যাবে না। নিশ্চিত?`,
+                          )}
+                        </span>
+                        <span className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            className="btn btn-ghost !px-3 !py-1 text-xs text-red-600"
+                            onClick={() => void purgeBook(t)}
+                          >
+                            {tx('purgeForever', 'চিরতরে মুছুন')}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost !px-3 !py-1 text-xs"
+                            onClick={() => setConfirmPurgeSlug(null)}
+                          >
+                            {tx('cancel', 'বাতিল')}
+                          </button>
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          onClick={() => void restoreBook(t)}
+                        >
+                          {tx('restore', 'ফিরিয়ে আনুন')}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost text-red-600"
+                          onClick={() => setConfirmPurgeSlug(t.slug)}
+                        >
+                          {tx('purgeForever', 'চিরতরে মুছুন')}
+                        </button>
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {/* Auto features — characters, summary and quiz from the book text.
           Rule-based only, never AI; the admin reviews before saving. */}

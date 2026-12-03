@@ -199,6 +199,8 @@ export async function fetchSeriesBooks(seriesId: string): Promise<SeriesBook[]> 
     .select(SERIES_BOOK_COLUMNS)
     .eq('series_id', seriesId)
     .eq('status', 'approved')
+    // Trash (soft delete): trashed volumes never appear in the series.
+    .is('deleted_at', null)
     .order('volume_no', { ascending: true, nullsFirst: false })
     .order('title')
   if (error) {

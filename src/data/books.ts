@@ -51,6 +51,10 @@ export type Book = {
   /** Series membership (books.series_id / books.volume_no, migration 011). */
   seriesId?: string | null;
   volumeNo?: number | null;
+  /** Trash (soft delete) — books.deleted_at. Set (ISO timestamp) =
+   *  trashed/hidden everywhere; NULL in the DB, or absent here in the
+   *  offline fallback list, counts as live (`!deletedAt` = live). */
+  deletedAt?: string | null;
 };
 
 export const BOOKS: Book[] = [

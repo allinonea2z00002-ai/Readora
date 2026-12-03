@@ -109,6 +109,9 @@ export async function booksByPublisher(publisherId: string): Promise<Book[]> {
       .select('slug')
       .eq('publisher_id', publisherId)
       .eq('status', 'approved')
+      // Trash (soft delete): trashed books never appear on the
+      // publisher page (the fetchBooks() call below filters too).
+      .is('deleted_at', null)
     if (error || !data) return []
     const slugs = new Set(
       (data as unknown as Array<{ slug: string }>)

@@ -200,6 +200,9 @@ export async function fetchPendingBooks(): Promise<AuthorBook[]> {
     .from('books')
     .select('slug, title, author, tier, status, price_bdt, created_at')
     .eq('status', 'pending')
+    // Trash (soft delete): a trashed pending book leaves the approval
+    // queue — it must not be approvable any more.
+    .is('deleted_at', null)
     .order('created_at', { ascending: false })
   if (error || !data) return []
   return data as AuthorBook[]
@@ -233,6 +236,9 @@ export async function fetchAuthorBooks(userId: string): Promise<AuthorBook[]> {
     .from('books')
     .select('slug, title, author, tier, status, price_bdt, created_at')
     .eq('author_id', userId)
+    // Trash (soft delete): trashed books stay hidden from the author's
+    // own book list as well.
+    .is('deleted_at', null)
     .order('created_at', { ascending: false })
   if (error || !data) return []
   return data as AuthorBook[]

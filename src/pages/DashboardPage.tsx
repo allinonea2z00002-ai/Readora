@@ -318,6 +318,10 @@ export default function DashboardPage() {
           const { data: booksData } = await supabase
             .from('books')
             .select('id, slug')
+            // Trash (soft delete): progress on a trashed book maps to
+            // nothing, so the memos below drop it (they filter against
+            // the live BOOK_BY_SLUG as well).
+            .is('deleted_at', null)
             .in(
               'id',
               progRows.map((r) => r.book_id),
@@ -345,6 +349,9 @@ export default function DashboardPage() {
           const { data: booksData } = await supabase
             .from('books')
             .select('id, slug')
+            // Trash (soft delete): bookmarks of trashed books map to
+            // nothing (see the progress mapping above).
+            .is('deleted_at', null)
             .in('id', unknownBm)
           const extra = new Map(
             ((booksData ?? []) as Array<{ id: string; slug: string }>).map((b) => [b.id, b.slug]),

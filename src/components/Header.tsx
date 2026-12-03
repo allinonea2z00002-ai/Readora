@@ -9,10 +9,11 @@ import ThemeSwitcher from './ThemeSwitcher'
 
 export default function Header() {
   const { t, lang, setLang, theme, toast } = useApp()
-  const { user } = useAuth()
+  const { user, profile, signOut } = useAuth()
   const { canInstall, dismissed, promptInstall, dismiss } = usePWAInstall()
   const [hidden, setHidden] = useState(false)
   const [isFs, setIsFs] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
   const location = useLocation()
   const navigate = useNavigate()
 
@@ -20,12 +21,27 @@ export default function Header() {
     let lastY = window.scrollY
     const onScroll = () => {
       const y = window.scrollY
-      setHidden(y > 80 && y > lastY)
+      // Keep the header visible while the mobile menu is open.
+      setHidden(!menuOpen && y > 80 && y > lastY)
       lastY = y
     }
     window.addEventListener('scroll', onScroll, { passive: true })
     return () => window.removeEventListener('scroll', onScroll)
-  }, [])
+  }, [menuOpen])
+
+  // Close the mobile menu on navigation and on Escape.
+  useEffect(() => {
+    setMenuOpen(false)
+  }, [location.pathname])
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [menuOpen])
 
   useEffect(() => {
     const onChange = () => setIsFs(Boolean(document.fullscreenElement))
@@ -44,6 +60,12 @@ export default function Header() {
   const handleInstall = async () => {
     const accepted = await promptInstall()
     if (accepted) toast(t('installedToast'))
+  }
+
+  const handleLogout = async () => {
+    setMenuOpen(false)
+    await signOut()
+    navigate('/')
   }
 
   const nav = [
@@ -105,12 +127,35 @@ export default function Header() {
         </nav>
 
         <div className="ml-auto flex items-center gap-1.5">
+          {/* Hamburger — mobile only. The language button hides below
+              400px (its toggle lives inside this menu) so the header
+              row still fits at 360px. */}
+          <button
+            type="button"
+            onClick={() => setMenuOpen((v) => !v)}
+            className="grid h-9 w-9 place-items-center rounded-full border border-line bg-glass text-ink2 hover:bg-glass2 lg:hidden"
+            aria-label={t('menu')}
+            aria-expanded={menuOpen}
+          >
+            {menuOpen ? (
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                <line x1="3" y1="6" x2="21" y2="6" />
+                <line x1="3" y1="12" x2="21" y2="12" />
+                <line x1="3" y1="18" x2="21" y2="18" />
+              </svg>
+            )}
+          </button>
           <NotificationBell />
           <ThemeSwitcher />
           <button
             type="button"
             onClick={() => setLang(lang === 'bn' ? 'en' : 'bn')}
-            className="rounded-full border border-line bg-glass px-3 py-1.5 text-xs font-semibold text-ink2 hover:bg-glass2"
+            className="hidden rounded-full border border-line bg-glass px-3 py-1.5 text-xs font-semibold text-ink2 hover:bg-glass2 min-[400px]:block"
             aria-label="Switch language"
           >
             {lang === 'bn' ? 'EN' : 'বাংলা'}
@@ -163,7 +208,75 @@ export default function Header() {
           )}
         </div>
       </div>
+      {/* Mobile menu — all desktop nav items, plus admin (admins only)
+          and log out / sign in. Slide-down panel under the header bar. */}
+      {menuOpen && (
+        <nav
+          className="border-t border-line px-3 py-2 lg:hidden"
+          style={{ background: 'var(--hdr)' }}
+          aria-label={t('menu')}
+        >
+          {nav.map((item) => (
+            <Link
+              key={item.to}
+              to={item.to}
+              onClick={() => setMenuOpen(false)}
+              className={`block rounded-xl px-3 py-2.5 text-sm font-medium ${
+                location.pathname === item.to ? 'bg-chip text-ink' : 'text-ink2 hover:bg-chip'
+              }`}
+            >
+              {item.label}
+            </Link>
+          ))}
+          {profile?.role === 'admin' && (
+            <Link
+              to="/admin"
+              onClick={() => setMenuOpen(false)}
+              className="block rounded-xl px-3 py-2.5 text-sm font-medium text-ink2 hover:bg-chip"
+            >
+              {t('adminPanel')}
+            </Link>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setLang(lang === 'bn' ? 'en' : 'bn')
+              setMenuOpen(false)
+            }}
+            className="block w-full rounded-xl px-3 py-2.5 text-left text-sm font-medium text-ink2 hover:bg-chip min-[400px]:hidden"
+          >
+            {lang === 'bn' ? 'English' : 'বাংলা'}
+          </button>
+          <div className="my-1 border-t border-line" />
+          {user ? (
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="block w-full rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-red-600 hover:bg-chip"
+            >
+              {t('logOut')}
+            </button>
+          ) : (
+            <Link
+              to="/auth"
+              onClick={() => setMenuOpen(false)}
+              className="block rounded-xl px-3 py-2.5 text-sm font-semibold text-ink2 hover:bg-chip"
+            >
+              {t('signIn')}
+            </Link>
+          )}
+        </nav>
+      )}
       </header>
+      {/* Backdrop — tap outside the menu to close it. */}
+      {menuOpen && (
+        <button
+          type="button"
+          aria-label={t('menu')}
+          onClick={() => setMenuOpen(false)}
+          className="fixed inset-0 z-[55] cursor-default bg-black/30 lg:hidden"
+        />
+      )}
       {/* PWA install banner — mounted from the Header so it appears on every page. */}
       <InstallPrompt visible={canInstall && !dismissed} onInstall={handleInstall} onDismiss={dismiss} />
     </>

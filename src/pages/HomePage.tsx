@@ -145,7 +145,7 @@ export default function HomePage() {
       return
     }
     let alive = true
-    void requestBookAudioUrl(first.id).then((url) => {
+    void requestBookAudioUrl(first.id).then(({ url }) => {
       if (alive) setHomeAudio(url ? { book: first, url } : null)
     })
     return () => {

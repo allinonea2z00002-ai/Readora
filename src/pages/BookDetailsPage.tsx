@@ -180,7 +180,7 @@ export default function BookDetailsPage() {
     }
     if (book.audioUrl) {
       setAudioState('loading')
-      void requestBookAudioUrl(book.id).then((url) => {
+      void requestBookAudioUrl(book.id).then(({ url }) => {
         if (!alive) return
         if (url) {
           setAudioUrl(url)
@@ -293,9 +293,26 @@ export default function BookDetailsPage() {
     toast(now ? t('savedToast') : t('removedToast'))
   }
 
+  // Native share sheet first (WhatsApp, Messenger, …) — the phone's own
+  // share sheet. Falls back to copying the link when Web Share is not
+  // available. Cancelling the sheet is silent (AbortError).
   const onShare = async () => {
+    const url = `${window.location.origin}/book/${book.id}`
+    if (typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: 'READORA',
+          text: `${book.title} — READORA`,
+          url,
+        })
+        return
+      } catch (e) {
+        if (e instanceof DOMException && e.name === 'AbortError') return
+        // Any other share failure falls through to copy-link below.
+      }
+    }
     try {
-      await navigator.clipboard.writeText(`${window.location.origin}/book/${book.id}`)
+      await navigator.clipboard.writeText(url)
       toast(t('linkCopied'))
     } catch {
       toast(t('linkCopied'))

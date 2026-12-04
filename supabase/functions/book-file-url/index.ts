@@ -117,7 +117,7 @@ Deno.serve(async (req: Request) => {
       book = (byId as typeof book) ?? null
     }
     if (!book) {
-      return json({ error: 'বইয়ের ফাইল পাওয়া যায়নি।' }, 404)
+      return json({ error: 'বইয়ের ফাইল পাওয়া যায়নি।', code: 'not-found' }, 404)
     }
 
     // Trash (soft delete): a trashed book's file — book or audio — is
@@ -136,7 +136,7 @@ Deno.serve(async (req: Request) => {
         ? (book as { audio_url?: string | null }).audio_url
         : book.file_path
     if (!storagePath) {
-      return json({ error: 'বইয়ের ফাইল পাওয়া যায়নি।' }, 404)
+      return json({ error: 'বইয়ের ফাইল পাওয়া যায়নি।', code: 'no-file' }, 404)
     }
 
     // 4. Premium gate — same completed-purchase check as verify-premium:
@@ -192,16 +192,19 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    // 5. Short-lived signed URL (60 seconds). The raw file_path is never
-    //    returned to the client — the signed URL is all it gets.
+    // 5. Signed URL (600 seconds = 10 minutes, not 60 — a 2 MB PDF on a
+    //    slow connection needs minutes to download; a 60-second URL can
+    //    expire before the reader even starts fetching). The raw
+    //    file_path is never returned to the client — the signed URL is
+    //    all it gets.
     const { data: signed, error: signError } = await service.storage
       .from('book-files')
-      .createSignedUrl(storagePath, 60)
+      .createSignedUrl(storagePath, 600)
     if (signError || !signed?.signedUrl) {
       return json({ error: 'বইয়ের ফাইল খোলা যায়নি।' }, 500)
     }
 
-    return json({ signedUrl: signed.signedUrl, expiresIn: 60 })
+    return json({ signedUrl: signed.signedUrl, expiresIn: 600 })
   } catch (e) {
     return json({ error: String(e) }, 500)
   }

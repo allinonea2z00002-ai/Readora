@@ -435,36 +435,95 @@ export async function fetchChildrenBooks(): Promise<Book[]> {
   return all.filter((b) => b.isChildren === true)
 }
 
+/** Why a book-file request failed. The reader shows a specific message
+ *  per kind instead of the generic "no content" screen — the old code
+ *  collapsed every failure (401/404/500/offline) into null, so nobody
+ *  could tell why a real book would not open.
+ *  - 'auth': 401 — session expired or signed out.
+ *  - 'forbidden': 403 — premium needed / not entitled.
+ *  - 'not-found': 404 — the book row was not found server-side.
+ *  - 'no-file': 404 + code 'no-file' — the book exists but no file was
+ *    ever stored (the 14 demo books). The reader keeps the old
+ *    "পাঠ এখনো যোগ হয়নি" screen for these.
+ *  - 'gone': 410 — the book was moved to Trash.
+ *  - 'server': 500 — the function or signing failed.
+ *  - 'network': the invoke itself threw (offline / fetch failed).
+ *  `error: null` with `url: null` means "no file and no specific
+ *  reason" (not configured, or an empty success body) — the generic
+ *  fallback. */
+export type BookFileErrorKind =
+  | 'auth'
+  | 'forbidden'
+  | 'not-found'
+  | 'no-file'
+  | 'gone'
+  | 'server'
+  | 'network'
+
+export interface BookFileUrlResult {
+  url: string | null
+  error: BookFileErrorKind | null
+}
+
+/** Shared invoke for `book-file-url`: returns the signed URL, or the
+ *  failure kind. On a non-2xx the function body carries a `code`
+ *  ('not-found' vs 'no-file' for the two 404s); the body is read from
+ *  the FunctionsHttpError context — invoke never consumes it. */
+async function invokeBookFileUrl(body: {
+  bookId: string
+  kind?: 'audio'
+}): Promise<BookFileUrlResult> {
+  try {
+    const { data, error } = await supabase.functions.invoke('book-file-url', {
+      body,
+    })
+    if (!error && data) {
+      const url = (data as { signedUrl?: unknown }).signedUrl
+      if (typeof url === 'string' && url.length > 0) return { url, error: null }
+      return { url: null, error: null }
+    }
+    if (error) {
+      const ctx = (error as { context?: Response }).context
+      const status = typeof ctx?.status === 'number' ? ctx.status : 0
+      let code = ''
+      try {
+        const parsed = (await ctx?.json()) as { code?: unknown } | null
+        if (parsed && typeof parsed.code === 'string') code = parsed.code
+      } catch {
+        // Body already read or not JSON — fall back to the status.
+      }
+      if (status === 401) return { url: null, error: 'auth' }
+      if (status === 403) return { url: null, error: 'forbidden' }
+      if (status === 410) return { url: null, error: 'gone' }
+      if (status === 404)
+        return { url: null, error: code === 'no-file' ? 'no-file' : 'not-found' }
+      if (status === 0) return { url: null, error: 'network' }
+      return { url: null, error: 'server' }
+    }
+    return { url: null, error: null }
+  } catch {
+    return { url: null, error: 'network' }
+  }
+}
+
 /** A short-lived signed URL for a book's audio file (books.audio_url),
  *  via the same server-side premium check as requestBookFileUrl — the
  *  book-file-url Edge Function signs the audio path only when the
  *  caller is premium (own plan, family plan or an owned book).
- *  Returns null when there is no audio, the user is not entitled, or
- *  Supabase is not configured. */
-export async function requestBookAudioUrl(bookId: string): Promise<string | null> {
-  if (!bookId || !isSupabaseConfigured()) return null
-  try {
-    const { data, error } = await supabase.functions.invoke('book-file-url', {
-      body: { bookId, kind: 'audio' },
-    })
-    if (error || !data) return null
-    const url = (data as { signedUrl?: unknown }).signedUrl
-    return typeof url === 'string' && url.length > 0 ? url : null
-  } catch {
-    return null
-  }
+ *  Returns { url: null, error } when there is no audio, the user is not
+ *  entitled, or Supabase is not configured. */
+export async function requestBookAudioUrl(bookId: string): Promise<BookFileUrlResult> {
+  if (!bookId || !isSupabaseConfigured()) return { url: null, error: null }
+  return invokeBookFileUrl({ bookId, kind: 'audio' })
 }
 
-export async function requestBookFileUrl(bookId: string): Promise<string | null> {
-  if (!bookId || !isSupabaseConfigured()) return null
-  try {
-    const { data, error } = await supabase.functions.invoke('book-file-url', {
-      body: { bookId },
-    })
-    if (error || !data) return null
-    const url = (data as { signedUrl?: unknown }).signedUrl
-    return typeof url === 'string' && url.length > 0 ? url : null
-  } catch {
-    return null
-  }
+/** Ask the server for a signed URL for a book file. The `book-file-url`
+ *  Edge Function looks the file path up server-side, checks the premium
+ *  purchase when the book is premium, and returns only the signed URL —
+ *  never a raw storage path. Returns { url: null, error } when the
+ *  caller is not entitled to the file (or Supabase is not configured);
+ *  `error` names the failure so the reader can say why. */
+export async function requestBookFileUrl(bookId: string): Promise<BookFileUrlResult> {
+  if (!bookId || !isSupabaseConfigured()) return { url: null, error: null }
+  return invokeBookFileUrl({ bookId })
 }

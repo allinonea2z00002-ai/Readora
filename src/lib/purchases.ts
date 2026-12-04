@@ -14,7 +14,7 @@
 // Security notes (do not weaken):
 // - Ownership is checked through the `purchases` table only (RLS:
 //   own-or-admin read). The book file itself is never fetched here —
-//   it comes only from the `book-file-url` Edge Function as a 60-second
+//   it comes only from the `book-file-url` Edge Function as a 10-minute
 //   signed URL (see src/lib/catalog.ts: requestBookFileUrl).
 // - No `createSignedUrl`, no `file_path` anywhere in this file.
 

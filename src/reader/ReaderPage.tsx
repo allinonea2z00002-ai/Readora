@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { TEXTS } from '../data/texts';
 import type { Book } from '../data/books';
 import { fetchBookBySlug, requestBookFileUrl } from '../lib/catalog';
+import type { BookFileErrorKind } from '../lib/catalog';
 import { isBookOwned } from '../lib/purchases';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
@@ -73,6 +74,12 @@ export default function ReaderPage() {
     'idle',
   );
 
+  // Why the file request failed (null = no specific reason — the generic
+  // "no content" screen stays, e.g. the 14 demo books with no file).
+  const [fileError, setFileError] = useState<BookFileErrorKind | null>(null);
+  // Bumped by the retry button so the file-URL effect runs again.
+  const [fileRetry, setFileRetry] = useState(0);
+
   // Feature 7 — owned-book check: a completed single-book purchase
   // unlocks the full book exactly like Premium. Only needed for premium
   // books when the reader is not already premium; `ownedChecked` tells
@@ -104,6 +111,13 @@ export default function ReaderPage() {
     else navigate('/');
   }, [id, navigate]);
 
+  // Retry the file-URL request (the "আবার চেষ্টা করুন" button on the
+  // diagnostic screen) — bumps fileRetry so the effect above runs again.
+  const retryFile = useCallback(() => {
+    setFileError(null);
+    setFileRetry((n) => n + 1);
+  }, []);
+
   // Quiz (batch 4): load the book's quiz on demand.
   const openQuiz = useCallback(() => {
     if (!id) return;
@@ -120,6 +134,7 @@ export default function ReaderPage() {
     setBook(undefined);
     setFileUrl(null);
     setFileState('idle');
+    setFileError(null);
     void fetchBookBySlug(id ?? '').then((b) => {
       if (!cancelled) setBook(b);
     });
@@ -132,7 +147,7 @@ export default function ReaderPage() {
   // the server-side `book-file-url` Edge Function (supabase.functions.invoke).
   // There is no direct client-side signed-URL minting for book files
   // anywhere: the function looks the file path up server-side, re-checks the
-  // premium purchase for premium books, and returns a 60-second signed URL
+  // premium purchase for premium books, and returns a 10-minute signed URL
   // (never a raw storage path). A non-premium reader never gets a file URL
   // for a premium book — only the chapter-1 sample rendered below.
   // Feature 7: an owned book (completed single-book purchase) passes this
@@ -144,6 +159,7 @@ export default function ReaderPage() {
     if (book === undefined) return;
     if (!book) {
       setFileState('fallback');
+      setFileError(null);
       setFileUrl(null);
       return;
     }
@@ -153,30 +169,37 @@ export default function ReaderPage() {
       // premium gate.
       if (user && !ownedChecked) return;
       setFileState('fallback');
+      setFileError(null);
       setFileUrl(null);
       return;
     }
     if (!isSupabaseConfigured()) {
       setFileState('fallback');
+      setFileError(null);
       setFileUrl(null);
       return;
     }
     let cancelled = false;
     setFileState('loading');
-    void requestBookFileUrl(book.id).then((url) => {
+    setFileError(null);
+    void requestBookFileUrl(book.id).then((result) => {
       if (cancelled) return;
-      if (url) {
-        setFileUrl(url);
+      if (result.url) {
+        setFileUrl(result.url);
         setFileState('ready');
       } else {
         setFileUrl(null);
+        // The specific reason (auth / not-found / network / …) is kept
+        // so the fallback screen below can say it; 'no-file' and null
+        // mean "genuinely no file" — the old generic screen stays.
+        setFileError(result.error);
         setFileState('fallback');
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [book, isPremium, owned, ownedChecked, user]);
+  }, [book, isPremium, owned, ownedChecked, user, fileRetry]);
 
   // Quiz (batch 4): `gated` must be visible to the progress handlers below.
   const gated = book !== undefined && book !== null && book.tier === 'premium' && !isPremium && !owned;
@@ -377,6 +400,105 @@ export default function ReaderPage() {
         />
         {quizOverlay}
       </>
+    );
+  }
+
+  // The file request failed for a specific reason — say which one, and
+  // what to do about it. 'no-file' (a book with no stored file, e.g. the
+  // 14 demo books) and a null error fall through to the old generic
+  // screen below — that case is unchanged.
+  if (fileError && fileError !== 'no-file') {
+    const detail =
+      fileError === 'auth'
+        ? {
+            title: bn ? 'সেশন শেষ হয়ে গেছে' : 'Your session has expired',
+            body: bn
+              ? 'আবার লগইন করলে বইটি খুলবে।'
+              : 'Sign in again to open this book.',
+            action: 'login' as const,
+          }
+        : fileError === 'forbidden'
+          ? {
+              title: bn
+                ? 'এই বইটি পড়তে প্রিমিয়াম প্রয়োজন'
+                : 'Premium is needed to read this book',
+              body: bn
+                ? 'প্রিমিয়াম আনলক করলে পুরো বইটি পড়তে পারবে।'
+                : 'Unlock Premium to read the full book.',
+              action: 'premium' as const,
+            }
+          : fileError === 'not-found'
+            ? {
+                title: bn ? 'বইয়ের ফাইল পাওয়া যায়নি' : 'Book file not found',
+                body: bn
+                  ? 'সার্ভারে এই বইয়ের ফাইলটি খুঁজে পাওয়া যায়নি।'
+                  : 'The file for this book was not found on the server.',
+                action: 'retry' as const,
+              }
+            : fileError === 'gone'
+              ? {
+                  title: bn
+                    ? 'এই বইটি সরিয়ে ফেলা হয়েছে'
+                    : 'This book has been removed',
+                  body: bn
+                    ? 'বইটি ট্র্যাশে সরিয়ে ফেলা হয়েছে, তাই আর খোলা যাবে না।'
+                    : 'This book was moved to Trash, so it can no longer be opened.',
+                  action: 'back' as const,
+                }
+              : fileError === 'server'
+                ? {
+                    title: bn
+                      ? 'সার্ভারে সমস্যা হয়েছে'
+                      : 'Something went wrong on the server',
+                    body: bn
+                      ? 'বইয়ের ফাইল খোলা যায়নি। আবার চেষ্টা করো।'
+                      : 'The book file could not be opened. Please try again.',
+                    action: 'retry' as const,
+                  }
+                : {
+                    title: bn
+                      ? 'ইন্টারনেট সংযোগে সমস্যা'
+                      : 'Internet connection problem',
+                    body: bn
+                      ? 'ইন্টারনেট চেক করে আবার চেষ্টা করো।'
+                      : 'Check your internet connection and try again.',
+                    action: 'retry' as const,
+                  };
+    return (
+      <div className="min-h-dvh bg-bg text-ink flex flex-col items-center justify-center px-6 text-center">
+        <h1 className="text-xl font-bold mb-2">{detail.title}</h1>
+        <p className="text-mut text-sm mb-6">{detail.body}</p>
+        {detail.action === 'login' ? (
+          <Link
+            to="/auth"
+            className="px-5 py-2.5 rounded-xl bg-acc text-white font-semibold"
+          >
+            {bn ? 'লগইন করুন' : 'Sign in'}
+          </Link>
+        ) : detail.action === 'premium' ? (
+          <Link
+            to="/premium"
+            className="px-5 py-2.5 rounded-xl bg-gold text-black font-semibold"
+          >
+            {bn ? 'প্রিমিয়াম দেখো' : 'View Premium'}
+          </Link>
+        ) : detail.action === 'retry' ? (
+          <button
+            type="button"
+            onClick={retryFile}
+            className="px-5 py-2.5 rounded-xl bg-acc text-white font-semibold"
+          >
+            {bn ? 'আবার চেষ্টা করুন' : 'Try again'}
+          </button>
+        ) : null}
+        <button
+          type="button"
+          onClick={goBack}
+          className="mt-3 px-5 py-2.5 rounded-xl border border-line text-ink font-semibold"
+        >
+          {bn ? 'ফিরে যাও' : 'Go back'}
+        </button>
+      </div>
     );
   }
 

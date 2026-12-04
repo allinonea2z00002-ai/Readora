@@ -377,7 +377,7 @@ export default function ReaderPage() {
   // Full file readers (premium members or free books with a stored file).
   if (fileState === 'ready' && fileUrl) {
     if (book.format === 'PDF') {
-      return (<><PdfReader fileUrl={fileUrl} onProgress={handlePdfProgress} onClose={goBack} />{quizOverlay}</>);
+      return (<><PdfReader fileUrl={fileUrl} startPage={startPage + 1} onProgress={handlePdfProgress} onClose={goBack} />{quizOverlay}</>);
     }
     if (book.format === 'EPUB') {
       return (<><EpubReader fileUrl={fileUrl} onProgress={handleEpubProgress} onClose={goBack} />{quizOverlay}</>);

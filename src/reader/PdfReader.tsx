@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { TouchEvent as ReactTouchEvent } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import PdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { useApp } from '../contexts/AppContext';
@@ -10,11 +11,26 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = PdfWorker;
 
 export type PdfReaderProps = {
   fileUrl: string;
+  /** 1-based page to open on (resume position from ReaderPage). */
+  startPage?: number;
   onProgress?: (page: number, total: number) => void;
   onClose?: () => void;
 };
 
-export default function PdfReader({ fileUrl, onProgress, onClose }: PdfReaderProps) {
+/** Reading mode: 'page' = one page at a time (default), 'scroll' = one
+ *  continuous vertical scroll. Persisted in localStorage. */
+type ReadMode = 'page' | 'scroll';
+const MODE_KEY = 'readora_pdf_read_mode';
+
+function readStoredMode(): ReadMode {
+  try {
+    return window.localStorage.getItem(MODE_KEY) === 'scroll' ? 'scroll' : 'page';
+  } catch {
+    return 'page';
+  }
+}
+
+export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: PdfReaderProps) {
   const { lang, theme, t, toast } = useApp();
   const bn = lang === 'bn';
 
@@ -40,9 +56,11 @@ export default function PdfReader({ fileUrl, onProgress, onClose }: PdfReaderPro
   const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
   const onProgressRef = useRef(onProgress);
   onProgressRef.current = onProgress;
+  const startPageRef = useRef(startPage ?? 1);
+  startPageRef.current = startPage ?? 1;
 
   const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(() => Math.max(1, startPage ?? 1));
   const [zoom, setZoom] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -52,6 +70,38 @@ export default function PdfReader({ fileUrl, onProgress, onClose }: PdfReaderPro
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchResults, setSearchResults] = useState<PdfMatch[]>([]);
   const [searching, setSearching] = useState(false);
+
+  // ---- reading mode: 'page' (default) or 'scroll', persisted ----
+  const [mode, setMode] = useState<ReadMode>(readStoredMode);
+  const setReadMode = useCallback((m: ReadMode) => {
+    setMode(m);
+    try {
+      window.localStorage.setItem(MODE_KEY, m);
+    } catch {
+      /* private mode — the choice just won't persist */
+    }
+  }, []);
+
+  // ---- scroll mode: one canvas per page, rendered lazily ----
+  // Only pages near the viewport (visible ±1, via IntersectionObserver)
+  // are rendered; pages that scroll away have their render cancelled
+  // and their canvas blanked, so a 57-page book never holds 57 bitmaps.
+  const pageWrapRefs = useRef(new Map<number, HTMLDivElement>());
+  const pageCanvasRefs = useRef(new Map<number, HTMLCanvasElement>());
+  const renderTasksRef = useRef(new Map<number, pdfjsLib.RenderTask>());
+  // page -> zoom it was rendered at (a re-render is needed on zoom change)
+  const renderedRef = useRef<Record<number, number>>({});
+  const [nearPages, setNearPages] = useState<ReadonlySet<number>>(new Set());
+  const nearPagesRef = useRef<ReadonlySet<number>>(nearPages);
+  // Width/height ratio of page 1 — wrappers keep it so the scroll
+  // position never jumps when a canvas is blanked or not yet rendered.
+  const [pageRatio, setPageRatio] = useState<number | null>(null);
+  const pageRef = useRef(page);
+  pageRef.current = page;
+
+  useEffect(() => {
+    nearPagesRef.current = nearPages;
+  }, [nearPages]);
 
   const pokeChrome = useCallback(() => {
     setChromeVisible(true);
@@ -72,7 +122,11 @@ export default function PdfReader({ fileUrl, onProgress, onClose }: PdfReaderPro
     setLoading(true);
     setError(null);
     setTotal(0);
-    setPage(1);
+    setPage(Math.max(1, startPageRef.current));
+    setPageRatio(null);
+    renderedRef.current = {};
+    renderTasksRef.current.forEach((task) => task.cancel());
+    renderTasksRef.current.clear();
     const task = pdfjsLib.getDocument({ url: fileUrl });
     task.promise
       .then((doc) => {
@@ -82,7 +136,18 @@ export default function PdfReader({ fileUrl, onProgress, onClose }: PdfReaderPro
         }
         docRef.current = doc;
         setTotal(doc.numPages);
+        setPage((p) => Math.min(Math.max(1, p), doc.numPages));
         setLoading(false);
+        void doc
+          .getPage(1)
+          .then((pg) => {
+            if (cancelled) return;
+            const v = pg.getViewport({ scale: 1 });
+            if (v.height > 0) setPageRatio(v.width / v.height);
+          })
+          .catch(() => {
+            /* ratio stays at the A4-ish default */
+          });
       })
       .catch(() => {
         if (!cancelled) {
@@ -97,11 +162,14 @@ export default function PdfReader({ fileUrl, onProgress, onClose }: PdfReaderPro
         void docRef.current.destroy();
         docRef.current = null;
       }
+      renderTasksRef.current.forEach((rt) => rt.cancel());
+      renderTasksRef.current.clear();
     };
   }, [fileUrl]);
 
-  // Render the current page at 2x scale.
+  // Render the current page at 2x scale (page mode only).
   useEffect(() => {
+    if (mode !== 'page') return;
     const doc = docRef.current;
     const canvas = canvasRef.current;
     if (!doc || !canvas || loading || error) return;
@@ -128,7 +196,180 @@ export default function PdfReader({ fileUrl, onProgress, onClose }: PdfReaderPro
         renderTaskRef.current = null;
       }
     };
-  }, [page, zoom, loading, error, total]);
+  }, [page, zoom, loading, error, total, mode]);
+
+  // ---- scroll mode: per-page rendering ----
+
+  const cancelAllScrollRenders = useCallback(() => {
+    renderTasksRef.current.forEach((task) => task.cancel());
+    renderTasksRef.current.clear();
+  }, []);
+
+  const blankScrollPage = useCallback((p: number) => {
+    const task = renderTasksRef.current.get(p);
+    if (task) {
+      task.cancel();
+      renderTasksRef.current.delete(p);
+    }
+    const canvas = pageCanvasRefs.current.get(p);
+    if (canvas) {
+      canvas.width = 1;
+      canvas.height = 1;
+    }
+    delete renderedRef.current[p];
+  }, []);
+
+  const renderScrollPage = useCallback((p: number, scaleZoom: number) => {
+    const doc = docRef.current;
+    const canvas = pageCanvasRefs.current.get(p);
+    if (!doc || !canvas) return;
+    const prev = renderTasksRef.current.get(p);
+    if (prev) {
+      prev.cancel();
+      renderTasksRef.current.delete(p);
+    }
+    void doc
+      .getPage(p)
+      .then((pdfPage) => {
+        // The page may have scrolled away while its data was loading.
+        if (!nearPagesRef.current.has(p)) return;
+        const viewport = pdfPage.getViewport({ scale: 2 * scaleZoom });
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        canvas.style.width = '100%';
+        canvas.style.height = '100%';
+        const task = pdfPage.render({ canvasContext: ctx, viewport });
+        renderTasksRef.current.set(p, task);
+        void task.promise
+          .then(() => {
+            renderTasksRef.current.delete(p);
+            renderedRef.current[p] = scaleZoom;
+          })
+          .catch(() => {
+            renderTasksRef.current.delete(p);
+            /* cancelled / superseded */
+          });
+      })
+      .catch(() => {
+        /* page fetch failed — stays blank, retried on revisit */
+      });
+  }, []);
+
+  // Track which pages are near the viewport (visible ±1 page).
+  useEffect(() => {
+    if (mode !== 'scroll' || total <= 0 || loading || error) return;
+    const wrappers = pageWrapRefs.current;
+    if (wrappers.size === 0) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        setNearPages((prev) => {
+          const next = new Set(prev);
+          let changed = false;
+          for (const e of entries) {
+            const p = Number((e.target as HTMLElement).dataset.page);
+            if (!p) continue;
+            if (e.isIntersecting) {
+              if (!next.has(p)) {
+                next.add(p);
+                changed = true;
+              }
+            } else if (next.delete(p)) {
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      },
+      { root: null, rootMargin: '100% 0px 100% 0px', threshold: 0 },
+    );
+    wrappers.forEach((el) => obs.observe(el));
+    return () => obs.disconnect();
+  }, [mode, total, loading, error]);
+
+  // Render near pages; cancel + blank pages that scrolled away.
+  useEffect(() => {
+    if (mode !== 'scroll' || loading || error || total <= 0) return;
+    nearPages.forEach((p) => {
+      if (renderedRef.current[p] !== zoom) renderScrollPage(p, zoom);
+    });
+    Object.keys(renderedRef.current).forEach((key) => {
+      const p = Number(key);
+      if (!nearPages.has(p)) blankScrollPage(p);
+    });
+    renderTasksRef.current.forEach((_, p) => {
+      if (!nearPages.has(p)) blankScrollPage(p);
+    });
+  }, [mode, nearPages, zoom, loading, error, total, renderScrollPage, blankScrollPage]);
+
+  // Leaving scroll mode drops its in-flight renders (page mode renders
+  // the single canvas instead).
+  useEffect(() => {
+    if (mode !== 'scroll') cancelAllScrollRenders();
+  }, [mode, cancelAllScrollRenders]);
+
+  const setWrapRef = useCallback(
+    (p: number) => (el: HTMLDivElement | null) => {
+      if (el) pageWrapRefs.current.set(p, el);
+      else pageWrapRefs.current.delete(p);
+    },
+    [],
+  );
+  const setCanvasRef = useCallback(
+    (p: number) => (el: HTMLCanvasElement | null) => {
+      if (el) pageCanvasRefs.current.set(p, el);
+      else pageCanvasRefs.current.delete(p);
+    },
+    [],
+  );
+
+  const scrollToPage = useCallback((p: number, behavior: ScrollBehavior) => {
+    const el = pageWrapRefs.current.get(p);
+    if (!el) return;
+    const top = el.getBoundingClientRect().top + window.scrollY - 72;
+    window.scrollTo({ top: Math.max(0, top), behavior });
+  }, []);
+
+  // Scroll mode: the current page is the most visible one. Runs on
+  // scroll (rAF-throttled) so the progress bar, page label and saved
+  // resume position follow the scroll.
+  useEffect(() => {
+    if (mode !== 'scroll' || total <= 0) return;
+    let raf = 0;
+    const update = () => {
+      raf = 0;
+      const vh = window.innerHeight;
+      let best = -1;
+      let bestVisible = 0;
+      pageWrapRefs.current.forEach((el, p) => {
+        const r = el.getBoundingClientRect();
+        const visible = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
+        if (visible > bestVisible) {
+          bestVisible = visible;
+          best = p;
+        }
+      });
+      if (best > 0) setPage((cur) => (cur === best ? cur : best));
+    };
+    const onScroll = () => {
+      if (!raf) raf = requestAnimationFrame(update);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    update();
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [mode, total]);
+
+  // Scroll mode: when the document loads, or when switching into scroll
+  // mode, start scrolled to the current (resume) page.
+  useEffect(() => {
+    if (mode !== 'scroll' || total <= 0 || loading || error) return;
+    const raf = requestAnimationFrame(() => scrollToPage(pageRef.current, 'auto'));
+    return () => cancelAnimationFrame(raf);
+  }, [mode, total, loading, error, scrollToPage]);
 
   useEffect(() => {
     if (total > 0) onProgressRef.current?.(page, total);
@@ -137,10 +378,18 @@ export default function PdfReader({ fileUrl, onProgress, onClose }: PdfReaderPro
   const goTo = useCallback(
     (p: number) => {
       if (!total) return;
-      setPage(Math.min(Math.max(1, p), total));
+      const target = Math.min(Math.max(1, p), total);
       pokeChrome();
+      if (mode === 'scroll') {
+        // The scroll handler confirms the page as it becomes most
+        // visible; set it now so the input + progress update at once.
+        setPage(target);
+        scrollToPage(target, 'smooth');
+      } else {
+        setPage(target);
+      }
     },
-    [total, pokeChrome],
+    [total, pokeChrome, mode, scrollToPage],
   );
 
   // ---- in-book search (Batch 2): pdf.js getTextContent per page.
@@ -158,11 +407,14 @@ export default function PdfReader({ fileUrl, onProgress, onClose }: PdfReaderPro
     }
   }, []);
 
-  const jumpToMatch = useCallback((m: PdfMatch) => {
-    setSearchOpen(false);
-    goTo(m.page);
-    toast(m.context);
-  }, [goTo, toast]);
+  const jumpToMatch = useCallback(
+    (m: PdfMatch) => {
+      setSearchOpen(false);
+      goTo(m.page);
+      toast(m.context);
+    },
+    [goTo, toast],
+  );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -177,6 +429,31 @@ export default function PdfReader({ fileUrl, onProgress, onClose }: PdfReaderPro
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [goTo, page]);
+
+  // ---- page mode: horizontal swipe to change pages ----
+  // Swipe left = next page, right = previous. ~50 px threshold, and the
+  // swipe must be mostly horizontal — vertical scrolling and taps are
+  // untouched (nothing is preventDefaulted here).
+  const touchRef = useRef<{ x: number; y: number } | null>(null);
+  const onTouchStart = (e: ReactTouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 1) {
+      touchRef.current = null;
+      return;
+    }
+    touchRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  };
+  const onTouchEnd = (e: ReactTouchEvent<HTMLDivElement>) => {
+    const start = touchRef.current;
+    touchRef.current = null;
+    if (!start) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (Math.abs(dx) >= 50 && Math.abs(dx) > Math.abs(dy)) {
+      if (dx < 0) goTo(page + 1);
+      else goTo(page - 1);
+    }
+  };
 
   const pct = total > 0 ? page / total : 0;
   const pageLabel = total > 0
@@ -238,38 +515,96 @@ export default function PdfReader({ fileUrl, onProgress, onClose }: PdfReaderPro
 
         {!loading && !error && total > 0 && (
           <>
-            <canvas ref={canvasRef} className="mx-auto rounded-lg shadow-card bg-white" />
-            <div className="mt-4 flex items-center justify-center gap-3 text-sm">
-              <button
-                type="button"
-                onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))}
-                disabled={zoom <= 0.5}
-                className={ctrlBtnCls}
-                aria-label="Zoom out"
-              >
-                −
-              </button>
-              <span className="w-14 text-center text-mut">{Math.round(zoom * 100)}%</span>
-              <button
-                type="button"
-                onClick={() => setZoom((z) => Math.min(2, +(z + 0.25).toFixed(2)))}
-                disabled={zoom >= 2}
-                className={ctrlBtnCls}
-                aria-label="Zoom in"
-              >
-                +
-              </button>
-              <span className="text-mut">·</span>
-              <input
-                type="number"
-                min={1}
-                max={total}
-                value={page}
-                onChange={(e) => goTo(Number(e.target.value) || 1)}
-                className={pageInputCls}
-                aria-label={bn ? 'পৃষ্ঠা নম্বর' : 'Page number'}
-              />
-              <span className="text-mut">/ {total}</span>
+            {mode === 'scroll' ? (
+              <div className="flex flex-col gap-4">
+                {Array.from({ length: total }, (_, i) => i + 1).map((p) => (
+                  <div
+                    key={p}
+                    ref={setWrapRef(p)}
+                    data-page={p}
+                    className="mx-auto w-full"
+                    style={{ aspectRatio: pageRatio ?? 1 / 1.414 }}
+                  >
+                    <canvas
+                      ref={setCanvasRef(p)}
+                      className="mx-auto block h-full w-full rounded-lg shadow-card bg-white"
+                    />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
+                <canvas ref={canvasRef} className="mx-auto rounded-lg shadow-card bg-white" />
+              </div>
+            )}
+
+            {/* Bottom control bar: zoom + page + reading-mode toggle.
+                Sticky at the viewport bottom in scroll mode so it stays
+                reachable while scrolling; in page mode it sits below the
+                page exactly as before. */}
+            <div className="sticky bottom-0 z-20 -mx-4 mt-4 border-t border-line bg-readerbg/95 px-4 py-3 backdrop-blur">
+              <div className="flex flex-wrap items-center justify-center gap-2 text-sm">
+                <div
+                  className="flex overflow-hidden rounded-lg border border-line"
+                  role="group"
+                  aria-label={bn ? 'পড়ার ধরন' : 'Reading mode'}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setReadMode('page')}
+                    aria-pressed={mode === 'page'}
+                    className={
+                      mode === 'page'
+                        ? 'px-3 py-1.5 bg-acc text-white font-semibold'
+                        : 'px-3 py-1.5 text-mut'
+                    }
+                  >
+                    {bn ? 'পৃষ্ঠা' : 'Page'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReadMode('scroll')}
+                    aria-pressed={mode === 'scroll'}
+                    className={
+                      mode === 'scroll'
+                        ? 'px-3 py-1.5 bg-acc text-white font-semibold'
+                        : 'px-3 py-1.5 text-mut'
+                    }
+                  >
+                    {bn ? 'স্ক্রল' : 'Scroll'}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))}
+                  disabled={zoom <= 0.5}
+                  className={ctrlBtnCls}
+                  aria-label="Zoom out"
+                >
+                  −
+                </button>
+                <span className="w-14 text-center text-mut">{Math.round(zoom * 100)}%</span>
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.min(2, +(z + 0.25).toFixed(2)))}
+                  disabled={zoom >= 2}
+                  className={ctrlBtnCls}
+                  aria-label="Zoom in"
+                >
+                  +
+                </button>
+                <span className="text-mut">·</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={total}
+                  value={page}
+                  onChange={(e) => goTo(Number(e.target.value) || 1)}
+                  className={pageInputCls}
+                  aria-label={bn ? 'পৃষ্ঠা নম্বর' : 'Page number'}
+                />
+                <span className="text-mut">/ {total}</span>
+              </div>
             </div>
           </>
         )}

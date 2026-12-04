@@ -27,7 +27,7 @@ export type Category = { bn: string; en: string }
 // `id` (UUID) is selected only to join book_categories (020) — the
 // slug stays the route key (Book.id) everywhere.
 const BOOK_COLUMNS =
-  'id, slug, title, author, lang, format, tier, pages, rating, rating_count, year, featured, trend, cover_c1, cover_c2, cover_pat, cover_orn, desc_bn, desc_en, price_bdt, cover_url, status, audio_url, publisher_id, is_children, series_id, volume_no, deleted_at, categories(name_bn, name_en)'
+  'id, slug, title, author, lang, format, tier, pages, rating, rating_count, year, featured, trend, cover_c1, cover_c2, cover_pat, cover_orn, desc_bn, desc_en, price_bdt, cover_url, status, audio_url, publisher_id, is_children, series_id, volume_no, deleted_at, categories!books_category_id_fkey(name_bn, name_en)'
 
 // Same list without deleted_at — used only as a pre-migration fallback
 // (see isMissingDeletedAtColumn below): before migration 018 is run,

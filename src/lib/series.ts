@@ -42,7 +42,7 @@ const SERIES_COLUMNS =
 // Same columns as catalog.ts BOOK_COLUMNS (file_path deliberately
 // absent), plus the series membership columns this feature needs.
 const SERIES_BOOK_COLUMNS =
-  'slug, title, author, lang, format, tier, pages, rating, rating_count, year, featured, trend, cover_c1, cover_c2, cover_pat, cover_orn, desc_bn, desc_en, price_bdt, cover_url, status, series_id, volume_no, categories(name_bn, name_en)'
+  'slug, title, author, lang, format, tier, pages, rating, rating_count, year, featured, trend, cover_c1, cover_c2, cover_pat, cover_orn, desc_bn, desc_en, price_bdt, cover_url, status, series_id, volume_no, categories!books_category_id_fkey(name_bn, name_en)'
 
 const FOLLOWS_KEY = 'readora_series_follows_v1'
 

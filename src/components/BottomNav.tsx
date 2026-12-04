@@ -1,4 +1,4 @@
-import { NavLink } from 'react-router-dom'
+import { NavLink, useLocation } from 'react-router-dom'
 import { useApp } from '../contexts/AppContext'
 import { useAuth } from '../contexts/AuthContext'
 
@@ -73,6 +73,13 @@ interface NavItem {
 export default function BottomNav() {
   const { t, theme } = useApp()
   const { user } = useAuth()
+  const { pathname } = useLocation()
+
+  // The reader is immersive: its own control bar sits at the viewport
+  // bottom, so the app nav must not cover it — it used to hide the
+  // wrapped page-number row and sit on the control bar's bottom edge.
+  // The reader chrome already provides a way back (its close button).
+  if (pathname.startsWith('/read/')) return null
 
   const home: NavItem = { to: '/', label: t('home'), kind: 'home' }
   const books: NavItem = { to: '/library', label: t('booksNav'), kind: 'books' }

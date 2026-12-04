@@ -21,6 +21,11 @@ export type ReaderChromeProps = {
   showBookmark?: boolean;
   /** Hide the settings gear (e.g. PDF/EPUB readers, which have their own controls). */
   showSettings?: boolean;
+  /** Hide the floating bottom bar (progress + prev/next). The PDF reader
+   *  passes false: its own sticky control bar already holds zoom, mode,
+   *  page input, prev/next and progress, and two bottom bars overlap —
+   *  the fixed chrome bar used to cover the sticky one. */
+  showBottomBar?: boolean;
 };
 
 export default function ReaderChrome({
@@ -40,6 +45,7 @@ export default function ReaderChrome({
   canPrev = true,
   showBookmark = true,
   showSettings = true,
+  showBottomBar = true,
 }: ReaderChromeProps) {
   const { theme, t } = useApp()
   const barCls = visible
@@ -155,7 +161,9 @@ export default function ReaderChrome({
         </div>
       </div>
 
-      {/* Floating bottom bar */}
+      {/* Floating bottom bar — omitted when the reader has its own
+          bottom control bar (PDF reader: showBottomBar={false}). */}
+      {showBottomBar && (
       <div
         className={`fixed bottom-0 inset-x-0 z-40 transition-all duration-300 ${barCls} ${botCls}`}
       >
@@ -198,6 +206,7 @@ export default function ReaderChrome({
           </div>
         </div>
       </div>
+      )}
     </>
   );
 }

@@ -402,3 +402,18 @@ html[data-theme="library"] .chip { border-radius: 10px; background: #fff; }
 
 /* --- Ivory Paper: warm paper cards, serif type (default) --- */
 html[data-theme="ivory"] .section-title { border-bottom: 1px solid rgba(29, 60, 40, 0.1); padding-bottom: 7px; }
+
+/* --- PDF reader: page-turn animation (page mode) ---
+   The page-mode wrapper remounts (key={page}) on every page change, so
+   the animation replays once per turn: a short fade + slight slide in
+   the direction of travel (~250 ms). */
+@keyframes pdf-page-in-next {
+  from { opacity: 0; transform: translateX(28px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes pdf-page-in-prev {
+  from { opacity: 0; transform: translateX(-28px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.pdf-page-anim-next { animation: pdf-page-in-next 0.25s ease-out; }
+.pdf-page-anim-prev { animation: pdf-page-in-prev 0.25s ease-out; }

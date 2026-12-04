@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { TouchEvent as ReactTouchEvent } from 'react';
+import type { MouseEvent as ReactMouseEvent, TouchEvent as ReactTouchEvent } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import PdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { useApp } from '../contexts/AppContext';
@@ -73,6 +73,10 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
 
   // ---- reading mode: 'page' (default) or 'scroll', persisted ----
   const [mode, setMode] = useState<ReadMode>(readStoredMode);
+  // ---- page-turn animation direction ('next' = slide in from the
+  // right, 'prev' = from the left). Set in goTo; the page-mode wrapper
+  // remounts per page (key={page}) so the animation replays once.
+  const [animDir, setAnimDir] = useState<'next' | 'prev'>('next');
   const setReadMode = useCallback((m: ReadMode) => {
     setMode(m);
     try {
@@ -181,8 +185,15 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
       if (!ctx) return;
       canvas.width = viewport.width;
       canvas.height = viewport.height;
-      canvas.style.width = '100%';
+      // Zoom changes the DISPLAYED size, not just the sharpness: at
+      // zoom 1 the page fits the container; above 1 it gets wider and
+      // the container scrolls sideways (pan); below 1 it shrinks and
+      // stays centred. (It used to be always '100%', so +/− only
+      // changed sharpness and the user rightly said zoom did nothing.)
+      canvas.style.width = `${zoom * 100}%`;
       canvas.style.height = 'auto';
+      canvas.style.maxWidth = 'none';
+      canvas.style.margin = zoom > 1 ? '0' : '0 auto';
       const renderTask = pdfPage.render({ canvasContext: ctx, viewport });
       renderTaskRef.current = renderTask;
       void renderTask.promise.catch(() => {
@@ -386,6 +397,9 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
         setPage(target);
         scrollToPage(target, 'smooth');
       } else {
+        if (target !== pageRef.current) {
+          setAnimDir(target > pageRef.current ? 'next' : 'prev');
+        }
         setPage(target);
       }
     },
@@ -433,8 +447,14 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
   // ---- page mode: horizontal swipe to change pages ----
   // Swipe left = next page, right = previous. ~50 px threshold, and the
   // swipe must be mostly horizontal — vertical scrolling and taps are
-  // untouched (nothing is preventDefaulted here).
+  // untouched (nothing is preventDefaulted here). Zoomed in, a
+  // horizontal drag pans the page instead of turning it.
   const touchRef = useRef<{ x: number; y: number } | null>(null);
+  // Set when a swipe just turned the page: the synthetic click that
+  // follows the touchend must not ALSO turn a page (tap zone). Cleared
+  // by the tap handler, or by a timeout if no click follows.
+  const swipedRef = useRef(false);
+  const swipeFlagTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onTouchStart = (e: ReactTouchEvent<HTMLDivElement>) => {
     if (e.touches.length !== 1) {
       touchRef.current = null;
@@ -449,10 +469,37 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
     const t = e.changedTouches[0];
     const dx = t.clientX - start.x;
     const dy = t.clientY - start.y;
+    if (zoom > 1) return;
     if (Math.abs(dx) >= 50 && Math.abs(dx) > Math.abs(dy)) {
+      swipedRef.current = true;
+      if (swipeFlagTimer.current) clearTimeout(swipeFlagTimer.current);
+      swipeFlagTimer.current = setTimeout(() => {
+        swipedRef.current = false;
+      }, 400);
       if (dx < 0) goTo(page + 1);
       else goTo(page - 1);
     }
+  };
+
+  // ---- page mode: tap the page edges to turn ----
+  // Left ~30% = previous page, right ~30% = next page, middle = show
+  // the top chrome. Only on the page/canvas area (never buttons,
+  // inputs or links) and only when the page fits the screen
+  // (zoom === 1 — zoomed in, taps/drags are for panning).
+  const onPageTap = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (swipedRef.current) {
+      swipedRef.current = false;
+      return;
+    }
+    const t = e.target as HTMLElement;
+    if (t.closest('button, input, a, select, textarea')) return;
+    if (zoom !== 1) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = (e.clientX - rect.left) / rect.width;
+    if (x < 0.3) goTo(page - 1);
+    else if (x > 0.7) goTo(page + 1);
+    else pokeChrome();
+    e.stopPropagation();
   };
 
   const pct = total > 0 ? page / total : 0;
@@ -490,6 +537,7 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
         canPrev={page > 1}
         showBookmark={false}
         showSettings={false}
+        showBottomBar={false}
       />
 
       <div className="mx-auto max-w-3xl px-4 pt-20 pb-28">
@@ -516,14 +564,22 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
         {!loading && !error && total > 0 && (
           <>
             {mode === 'scroll' ? (
-              <div className="flex flex-col gap-4">
+              <div className="flex flex-col gap-4 overflow-x-auto">
                 {Array.from({ length: total }, (_, i) => i + 1).map((p) => (
                   <div
                     key={p}
                     ref={setWrapRef(p)}
                     data-page={p}
-                    className="mx-auto w-full"
-                    style={{ aspectRatio: pageRatio ?? 1 / 1.414 }}
+                    className="w-full"
+                    style={{
+                      aspectRatio: pageRatio ?? 1 / 1.414,
+                      // Zoom scales the DISPLAYED page like in page mode:
+                      // above 1 the page gets wider than the viewport
+                      // and the list scrolls sideways (pan).
+                      width: zoom > 1 ? `${zoom * 100}%` : '100%',
+                      marginLeft: zoom > 1 ? 0 : 'auto',
+                      marginRight: zoom > 1 ? 0 : 'auto',
+                    }}
                   >
                     <canvas
                       ref={setCanvasRef(p)}
@@ -533,17 +589,41 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
                 ))}
               </div>
             ) : (
-              <div onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
-                <canvas ref={canvasRef} className="mx-auto rounded-lg shadow-card bg-white" />
+              <div
+                key={page}
+                onTouchStart={onTouchStart}
+                onTouchEnd={onTouchEnd}
+                onClick={onPageTap}
+                onDoubleClick={(e) => e.stopPropagation()}
+                className={`overflow-x-auto ${animDir === 'prev' ? 'pdf-page-anim-prev' : 'pdf-page-anim-next'}`}
+              >
+                <canvas ref={canvasRef} className="block rounded-lg shadow-card bg-white" />
               </div>
             )}
 
-            {/* Bottom control bar: zoom + page + reading-mode toggle.
-                Sticky at the viewport bottom in scroll mode so it stays
-                reachable while scrolling; in page mode it sits below the
-                page exactly as before. */}
-            <div className="sticky bottom-0 z-20 -mx-4 mt-4 border-t border-line bg-readerbg/95 px-4 py-3 backdrop-blur">
-              <div className="flex flex-wrap items-center justify-center gap-2 text-sm">
+            {/* ONE bottom control bar: progress + prev/next + mode +
+                zoom + page number. Sticky at the viewport bottom and
+                always fully visible — the app bottom nav is hidden on
+                /read/* routes, the chrome bottom bar is off for the PDF
+                reader, and the floating sound/timer buttons sit above
+                it, so nothing covers it. */}
+            <div className="sticky bottom-0 z-20 -mx-4 mt-4 border-t border-line bg-readerbg/95 px-4 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur">
+              <div className="h-1.5 rounded-full bg-line overflow-hidden">
+                <i
+                  className={`block h-full rounded-full transition-[width] duration-300 ${theme === 'editorial' ? 'bg-gold' : 'bg-acc'}`}
+                  style={{ width: `${Math.round(pct * 100)}%` }}
+                />
+              </div>
+              <div className="mt-2 flex items-center justify-center gap-2 text-sm">
+                <button
+                  type="button"
+                  onClick={() => goTo(page - 1)}
+                  disabled={page <= 1}
+                  className={ctrlBtnCls}
+                  aria-label={bn ? 'আগের পৃষ্ঠা' : 'Previous page'}
+                >
+                  ‹
+                </button>
                 <div
                   className="flex overflow-hidden rounded-lg border border-line"
                   role="group"
@@ -574,6 +654,27 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
                     {bn ? 'স্ক্রল' : 'Scroll'}
                   </button>
                 </div>
+                <input
+                  type="number"
+                  min={1}
+                  max={total}
+                  value={page}
+                  onChange={(e) => goTo(Number(e.target.value) || 1)}
+                  className={pageInputCls}
+                  aria-label={bn ? 'পৃষ্ঠা নম্বর' : 'Page number'}
+                />
+                <span className="text-mut">/ {total}</span>
+                <button
+                  type="button"
+                  onClick={() => goTo(page + 1)}
+                  disabled={page >= total}
+                  className={ctrlBtnCls}
+                  aria-label={bn ? 'পরের পৃষ্ঠা' : 'Next page'}
+                >
+                  ›
+                </button>
+              </div>
+              <div className="mt-2 flex items-center justify-center gap-3 text-sm">
                 <button
                   type="button"
                   onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))}
@@ -593,17 +694,6 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
                 >
                   +
                 </button>
-                <span className="text-mut">·</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={total}
-                  value={page}
-                  onChange={(e) => goTo(Number(e.target.value) || 1)}
-                  className={pageInputCls}
-                  aria-label={bn ? 'পৃষ্ঠা নম্বর' : 'Page number'}
-                />
-                <span className="text-mut">/ {total}</span>
               </div>
             </div>
           </>

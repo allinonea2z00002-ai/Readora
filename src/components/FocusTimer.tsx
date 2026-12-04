@@ -180,13 +180,15 @@ export default function FocusTimer({ bookId, userId, onSessionEnd }: FocusTimerP
 
   return (
     <>
-      {/* Floating entry button — always visible in the reader. */}
+      {/* Floating entry button — always visible in the reader. It sits
+          above the PDF reader's single bottom control bar (bottom-36),
+          so it never covers the zoom / page controls. */}
       <button
         type="button"
         onClick={() => toggleReaderPanel('focus')}
         aria-label={t('focusTimer')}
         aria-expanded={open}
-        className="fixed bottom-24 right-4 z-40 grid h-12 w-12 place-items-center rounded-full border border-line bg-glass text-ink shadow-card backdrop-blur"
+        className="fixed bottom-36 right-4 z-40 grid h-12 w-12 place-items-center rounded-full border border-line bg-glass text-ink shadow-card backdrop-blur"
       >
         <svg
           viewBox="0 0 24 24"
@@ -212,7 +214,7 @@ export default function FocusTimer({ bookId, userId, onSessionEnd }: FocusTimerP
 
       {open && (
         <div
-          className="card fixed bottom-40 right-4 z-40 w-72 p-4"
+          className="card fixed bottom-52 right-4 z-40 w-72 p-4"
           role="dialog"
           aria-label={t('focusTimer')}
         >

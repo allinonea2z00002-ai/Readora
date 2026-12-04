@@ -23,7 +23,7 @@ import { fetchBooks } from '../lib/catalog'
 import { notifyPriceDrop } from '../lib/notifications'
 import { extractCharacters, extractCharactersFromText } from '../lib/characterAuto'
 import type { AutoCharacterCandidate } from '../lib/characterAuto'
-import { extractAllForBook } from '../lib/bookAuto'
+import { extractAllForBook, autoDescriptionForUpload, extractDescriptionFromFile } from '../lib/bookAuto'
 import type { AutoSummary } from '../lib/bookAuto'
 import { insertCharacters } from '../lib/characters'
 import { saveSummary } from '../lib/summaries'
@@ -208,7 +208,22 @@ export default function AdminPage() {
   const [upTitle, setUpTitle] = useState('')
   const [upAuthorName, setUpAuthorName] = useState('')
   const [upDescription, setUpDescription] = useState('')
-  const [upCategorySlug, setUpCategorySlug] = useState('')
+  // Multi-genre (020): the admin can pick several genres for one book.
+  // The first picked genre is the primary (books.category_id); the full
+  // set goes to the book_categories join table via uploadAuthorBook.
+  const [upCategorySlugs, setUpCategorySlugs] = useState<string[]>([])
+  // Auto description: true while the description shown came from the
+  // book file itself (extractDescriptionFromFile) — cleared as soon as
+  // the admin types, so the note never claims file origin for
+  // hand-written text. `upDescDetecting` is the in-flight indicator.
+  const [upDescFromFile, setUpDescFromFile] = useState(false)
+  const [upDescDetecting, setUpDescDetecting] = useState(false)
+  // Latest description value for async extraction callbacks — state in
+  // a closure would be stale by the time the file has been read.
+  const upDescriptionRef = useRef('')
+  useEffect(() => {
+    upDescriptionRef.current = upDescription
+  }, [upDescription])
   const [upBookLang, setUpBookLang] = useState<'bn' | 'en'>('bn')
   const [upFormat, setUpFormat] = useState<'PDF' | 'EPUB'>('PDF')
   const [upTier, setUpTier] = useState<'free' | 'premium'>('free')
@@ -228,7 +243,7 @@ export default function AdminPage() {
   // already fixing the problem, so the old message must not linger.
   useEffect(() => {
     setUpError('')
-  }, [upTitle, upAuthorName, upDescription, upCategorySlug, upBookLang, upFormat, upTier, upPrice, upPages, upBookFile, upCoverFile, upPublishNow])
+  }, [upTitle, upAuthorName, upDescription, upCategorySlugs, upBookLang, upFormat, upTier, upPrice, upPages, upBookFile, upCoverFile, upPublishNow])
   // Success message for the upload, shown under the button next to the
   // error above — set on a successful upload, cleared on the next submit.
   const [upSuccess, setUpSuccess] = useState('')
@@ -453,16 +468,101 @@ export default function AdminPage() {
   // Admin direct upload: no author application, no approval step.
   // publishNow inserts status 'approved' (live immediately); otherwise
   // status 'draft' (Admin-only until published from the draft list).
+  // Auto description (rule-based, NOT AI — see bookAuto.ts): FIRST the
+  // description is detected from the book file itself (the first 2–3
+  // meaningful sentences of the PDF/EPUB text); only when the file has
+  // no readable text (e.g. a scanned PDF) does the title/author/
+  // category template fill the gap. The admin always sees the text in
+  // the form and can edit it; only the title is required — an empty
+  // description never blocks the upload again.
+  function buildAutoDescription(): string {
+    const cat = categories.find((c) => c.slug === upCategorySlugs[0])
+    return autoDescriptionForUpload({
+      title: upTitle,
+      authorName: upAuthorName.trim(),
+      categoryName: cat ? (lang === 'bn' ? cat.name_bn : cat.name_en) : '',
+      lang: upBookLang,
+    })
+  }
+
+  // Read the book file's own text and fill the description with it —
+  // only when the field is still empty, so hand-typed text is never
+  // overwritten. Returns the detected text ('' when none).
+  async function detectDescriptionFromFile(file: File): Promise<string> {
+    setUpDescDetecting(true)
+    let detected = ''
+    try {
+      detected = await extractDescriptionFromFile(file)
+    } catch {
+      detected = ''
+    }
+    setUpDescDetecting(false)
+    if (detected && !upDescriptionRef.current.trim()) {
+      setUpDescription(detected)
+      setUpDescFromFile(true)
+    }
+    return detected
+  }
+
+  // A new file is chosen: a description detected from a previous file
+  // belongs to that file, so it is cleared and the new file's text can
+  // take its place. A hand-typed description is never touched.
+  function handleUpBookFileChange(file: File | null) {
+    setUpBookFile(file)
+    if (!file) return
+    if (upDescFromFile) {
+      setUpDescription('')
+      setUpDescFromFile(false)
+    }
+    if (upDescriptionRef.current.trim() && !upDescFromFile) return
+    void detectDescriptionFromFile(file)
+  }
+
+  async function fillAutoDescription() {
+    // File first: the book's own text, when the file has any.
+    if (upBookFile) {
+      const detected = await detectDescriptionFromFile(upBookFile)
+      if (detected) {
+        setUpSuccess(tx('autoDescFilled', 'বিবরণ বই থেকে নেওয়া হয়েছে — চাইলে এডিট করুন।'))
+        return
+      }
+      // No readable text (e.g. scanned PDF) — fall through to the
+      // template below instead of blocking.
+    }
+    if (!upTitle.trim()) {
+      const msg = tx('autoDescNeedTitle', 'আগে শিরোনাম লিখুন — তারপর বিবরণ অটো লেখা যাবে।')
+      setUpError(msg)
+      showToast(msg)
+      return
+    }
+    setUpDescription(buildAutoDescription())
+    setUpDescFromFile(false)
+    setUpSuccess(tx('autoDescFilled', 'বিবরণ অটো লেখা হয়েছে — চাইলে এডিট করুন।'))
+  }
+
   async function submitAdminUpload(e: FormEvent) {
     e.preventDefault()
     if (!user) return
     // Fresh attempt: clear the previous inline result first.
     setUpError('')
     setUpSuccess('')
-    if (!upTitle.trim() || !upDescription.trim()) {
-      setUpError(tx('fillTitleDesc', 'শিরোনাম আর বিবরণ — সব ঘর পূরণ করুন।'))
-      showToast(tx('fillTitleDesc', 'শিরোনাম আর বিবরণ — সব ঘর পূরণ করুন।'))
+    if (!upTitle.trim()) {
+      setUpError(tx('fillTitle', 'শিরোনাম লিখুন।'))
+      showToast(tx('fillTitle', 'শিরোনাম লিখুন।'))
       return
+    }
+    // Empty description no longer blocks. Fallbacks, in order: (1) the
+    // book file's own text, (2) the title/author/category template —
+    // which always yields text once a title exists. The detected /
+    // fallback text is shown in the form, so the admin sees what was
+    // saved and can edit it on the next upload.
+    let description = upDescription.trim()
+    if (!description && upBookFile) {
+      description = await detectDescriptionFromFile(upBookFile)
+    }
+    if (!description) {
+      description = buildAutoDescription()
+      if (!upDescription.trim()) setUpDescription(description)
     }
     if (!upBookFile) {
       setUpError(tx('fileRequired', 'বইয়ের PDF বা EPUB ফাইলটি বেছে নিন।'))
@@ -486,8 +586,9 @@ export default function AdminPage() {
       userId: user.id,
       title: upTitle,
       authorName: upAuthorName.trim() || 'অজানা লেখক',
-      description: upDescription,
-      categorySlug: upCategorySlug,
+      description,
+      categorySlug: upCategorySlugs[0] ?? '',
+      categorySlugs: upCategorySlugs,
       lang: upBookLang,
       format: upFormat,
       tier: upTier,
@@ -518,7 +619,8 @@ export default function AdminPage() {
     setUpTitle('')
     setUpAuthorName('')
     setUpDescription('')
-    setUpCategorySlug('')
+    setUpDescFromFile(false)
+    setUpCategorySlugs([])
     setUpPrice('')
     setUpPages('')
     setUpBookFile(null)
@@ -1140,33 +1242,72 @@ export default function AdminPage() {
         <textarea
           className="input min-h-[90px] resize-y"
           value={upDescription}
-          onChange={(e) => setUpDescription(e.target.value)}
+          onChange={(e) => {
+            setUpDescription(e.target.value)
+            // Hand-typed text is the admin's own — it is no longer
+            // "from the book", so the file-origin note goes away.
+            setUpDescFromFile(false)
+          }}
           placeholder={tx('descriptionPh', 'বই সম্পর্কে সংক্ষেপে লিখুন')}
         />
-        <div className="grid grid-cols-2 gap-2">
-          <select
-            className="input select"
-            value={upCategorySlug}
-            onChange={(e) => setUpCategorySlug(e.target.value)}
-            aria-label={tx('category', 'ক্যাটাগরি')}
+        <div className="-mt-2 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="btn-ghost rounded-full px-3 py-1 text-xs font-semibold"
+            onClick={fillAutoDescription}
+            disabled={upDescDetecting}
           >
-            <option value="">{tx('category', 'ক্যাটাগরি')}</option>
-            {categories.map((c) => (
-              <option key={c.slug} value={c.slug}>
-                {lang === 'bn' ? c.name_bn : c.name_en}
-              </option>
-            ))}
-          </select>
-          <select
-            className="input select"
-            value={upBookLang}
-            onChange={(e) => setUpBookLang(e.target.value === 'en' ? 'en' : 'bn')}
-            aria-label={tx('language', 'ভাষা')}
-          >
-            <option value="bn">{tx('bnLang', 'বাংলা')}</option>
-            <option value="en">{tx('enLang', 'English')}</option>
-          </select>
+            {tx('autoDescription', 'বিবরণ অটো লিখুন')}
+          </button>
+          <p className="text-xs text-mut">
+            {upDescDetecting
+              ? tx('autoDescDetecting', 'বইয়ের ভেতর থেকে বিবরণ খুঁজছি…')
+              : upDescFromFile
+                ? tx('autoDescFromFile', 'বইয়ের ভেতর থেকে নেওয়া হয়েছে — চাইলে এডিট করুন।')
+                : tx(
+                    'autoDescNote',
+                    'খালি রাখলে বইয়ের ভেতর থেকে বিবরণ নেওয়া হবে — না পেলে শিরোনাম থেকে লেখা হবে।',
+                  )}
+          </p>
         </div>
+        <div>
+          <p className="mb-1 text-sm font-semibold">
+            {tx('category', 'ক্যাটাগরি')}{' '}
+            <span className="font-normal text-mut">
+              ({tx('multiGenreHint', 'একাধিক বেছে নিতে পারেন')})
+            </span>
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {categories.map((c) => {
+              const name = lang === 'bn' ? c.name_bn : c.name_en
+              const on = upCategorySlugs.includes(c.slug)
+              return (
+                <button
+                  key={c.slug}
+                  type="button"
+                  aria-pressed={on}
+                  className={`chip ${on ? 'chip-on' : ''}`}
+                  onClick={() =>
+                    setUpCategorySlugs((prev) =>
+                      on ? prev.filter((s) => s !== c.slug) : [...prev, c.slug],
+                    )
+                  }
+                >
+                  {name}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+        <select
+          className="input select"
+          value={upBookLang}
+          onChange={(e) => setUpBookLang(e.target.value === 'en' ? 'en' : 'bn')}
+          aria-label={tx('language', 'ভাষা')}
+        >
+          <option value="bn">{tx('bnLang', 'বাংলা')}</option>
+          <option value="en">{tx('enLang', 'English')}</option>
+        </select>
         <div className="grid grid-cols-2 gap-2">
           <select
             className="input select"
@@ -1215,7 +1356,7 @@ export default function AdminPage() {
             className="input"
             type="file"
             accept=".pdf,.epub,application/pdf,application/epub+zip"
-            onChange={(e) => setUpBookFile(e.target.files?.[0] ?? null)}
+            onChange={(e) => handleUpBookFileChange(e.target.files?.[0] ?? null)}
           />
           {upBookFile && <p className="mt-1 text-xs text-mut">{upBookFile.name}</p>}
         </div>

@@ -16,7 +16,7 @@
 // (see requestBookFileUrl below), after the server-side premium check.
 
 import { BOOKS, CATEGORIES, PLANS } from '../data/books'
-import type { Book, Plan } from '../data/books'
+import type { Book, BookGenre, Plan } from '../data/books'
 import { isSupabaseConfigured, supabase } from './supabase'
 
 export type Category = { bn: string; en: string }
@@ -24,8 +24,10 @@ export type Category = { bn: string; en: string }
 // NOTE: file_path is deliberately absent from this select list.
 // Trash (soft delete): deleted_at is selected so the mapped Book
 // carries it (Book.deletedAt) — NULL / absent = live, set = trashed.
+// `id` (UUID) is selected only to join book_categories (020) — the
+// slug stays the route key (Book.id) everywhere.
 const BOOK_COLUMNS =
-  'slug, title, author, lang, format, tier, pages, rating, rating_count, year, featured, trend, cover_c1, cover_c2, cover_pat, cover_orn, desc_bn, desc_en, price_bdt, cover_url, status, audio_url, publisher_id, is_children, series_id, volume_no, deleted_at, categories(name_bn, name_en)'
+  'id, slug, title, author, lang, format, tier, pages, rating, rating_count, year, featured, trend, cover_c1, cover_c2, cover_pat, cover_orn, desc_bn, desc_en, price_bdt, cover_url, status, audio_url, publisher_id, is_children, series_id, volume_no, deleted_at, categories(name_bn, name_en)'
 
 // Same list without deleted_at — used only as a pre-migration fallback
 // (see isMissingDeletedAtColumn below): before migration 018 is run,
@@ -48,6 +50,7 @@ interface CategoryEmbedded {
 }
 
 interface BookRow {
+  id: string
   slug: string
   title: string
   author: string
@@ -114,10 +117,15 @@ function mapBookRow(row: BookRow): Book {
   const cat = embeddedCategory(row.categories)
   return {
     id: row.slug,
+    uuid: row.id,
     title: row.title ?? '',
     author: row.author ?? '',
     cat: cat?.name_bn ?? '',
     catEn: cat?.name_en ?? '',
+    // Multi-genre (020): the primary category is the default genre
+    // set — attachGenres() below overwrites it with the full join set
+    // when the book has join rows (or the table exists at all).
+    genres: cat ? [{ slug: '', bn: cat.name_bn ?? '', en: cat.name_en ?? '' }] : [],
     lang: asLang(row.lang),
     format: asFormat(row.format),
     tier: asTier(row.tier),
@@ -166,6 +174,66 @@ function asStringArray(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((v): v is string => typeof v === 'string')
     : []
+}
+
+// ------------------------------------------------------------- multi-genre
+// Migration 020 — book_categories join table. The catalog reads the
+// full genre set in one extra query per book list (not per book) and
+// attaches it to Book.genres. On a database where 020 has not run yet
+// the table does not exist: the query fails silently here and every
+// book keeps the primary-category default mapBookRow set — the
+// storefront never breaks before the user runs 020.
+interface BookCategoryRow {
+  book_id: string
+  categories: { slug: string; name_bn: string; name_en: string } | null
+}
+
+async function fetchGenresByBookUuid(uuids: string[]): Promise<Map<string, BookGenre[]>> {
+  const out = new Map<string, BookGenre[]>()
+  if (uuids.length === 0 || !isSupabaseConfigured()) return out
+  const { data, error } = await supabase
+    .from('book_categories')
+    .select('book_id, categories(slug, name_bn, name_en)')
+    .in('book_id', uuids)
+  if (error || !data) return out
+  for (const row of data as unknown as BookCategoryRow[]) {
+    const c = row.categories
+    if (!c || !row.book_id) continue
+    const list = out.get(row.book_id) ?? []
+    list.push({ slug: c.slug ?? '', bn: c.name_bn ?? '', en: c.name_en ?? '' })
+    out.set(row.book_id, list)
+  }
+  return out
+}
+
+/** Fill `book.genres` from the join table; books with no join rows
+ *  keep the primary-category default from mapBookRow. */
+async function attachGenres(books: Book[]): Promise<void> {
+  const uuids = books
+    .map((b) => b.uuid)
+    .filter((u): u is string => typeof u === 'string' && u.length > 0)
+  if (uuids.length === 0) return
+  const byUuid = await fetchGenresByBookUuid(uuids)
+  for (const b of books) {
+    if (!b.uuid) continue
+    const gs = byUuid.get(b.uuid)
+    if (gs && gs.length > 0) b.genres = gs
+  }
+}
+
+/** All genre names of a book in the given language — the join set when
+ *  present, otherwise just the primary category. */
+export function bookGenres(book: Book, lang: 'bn' | 'en'): string[] {
+  const gs = book.genres && book.genres.length > 0 ? book.genres : null
+  if (gs) return gs.map((g) => (lang === 'bn' ? g.bn : g.en)).filter(Boolean)
+  const primary = lang === 'bn' ? book.cat : book.catEn
+  return primary ? [primary] : []
+}
+
+/** Category filter: a book matches when ANY of its genres matches. */
+export function bookMatchesCategory(book: Book, categoryName: string, lang: 'bn' | 'en'): boolean {
+  if (categoryName === 'all') return true
+  return bookGenres(book, lang).includes(categoryName)
 }
 
 const PLAN_ORDER = [
@@ -236,12 +304,11 @@ export async function fetchBooksResult(): Promise<{
   }
   // Defense in depth: the SQL filter above already excludes trashed
   // rows — a missing deleted_at (offline fallback) counts as live.
-  return {
-    books: ((data ?? []) as unknown as BookRow[])
-      .map(mapBookRow)
-      .filter((b) => !b.deletedAt),
-    error: null,
-  }
+  const books = ((data ?? []) as unknown as BookRow[])
+    .map(mapBookRow)
+    .filter((b) => !b.deletedAt)
+  await attachGenres(books)
+  return { books, error: null }
 }
 
 export async function fetchBooks(): Promise<Book[]> {
@@ -282,7 +349,9 @@ export async function fetchBookBySlug(slug: string): Promise<Book | null> {
   }
   const book = mapBookRow(data as unknown as BookRow)
   // Defense in depth: a missing deleted_at (offline fallback) is live.
-  return book.deletedAt ? null : book
+  if (book.deletedAt) return null
+  await attachGenres([book])
+  return book
 }
 
 export async function fetchCategoriesResult(): Promise<{

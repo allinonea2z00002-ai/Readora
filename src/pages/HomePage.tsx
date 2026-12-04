@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { BOOKS } from '../data/books'
 import type { Book } from '../data/books'
-import { fetchBooksResult, bookByIdFrom, requestBookAudioUrl } from '../lib/catalog'
+import { fetchBooksResult, bookByIdFrom, requestBookAudioUrl, bookGenres, bookMatchesCategory } from '../lib/catalog'
 import { isSupabaseConfigured } from '../lib/supabase'
 import { useApp } from '../contexts/AppContext'
 import { useAuth } from '../contexts/AuthContext'
@@ -81,17 +81,20 @@ export default function HomePage() {
     const seen = new Set<string>()
     const list: string[] = ['all']
     for (const b of books) {
-      const c = lang === 'bn' ? b.cat : b.catEn
-      if (!seen.has(c)) {
-        seen.add(c)
-        list.push(c)
+      // Multi-genre (020): every genre of every book gets a chip, so a
+      // book shows up under each of its genres.
+      for (const c of bookGenres(b, lang)) {
+        if (!seen.has(c)) {
+          seen.add(c)
+          list.push(c)
+        }
       }
     }
     return list
   }, [lang, books])
 
   const list = useMemo(
-    () => books.filter((b) => cat === 'all' || (lang === 'bn' ? b.cat : b.catEn) === cat),
+    () => books.filter((b) => bookMatchesCategory(b, cat, lang)),
     [cat, lang, books],
   )
 
@@ -101,7 +104,7 @@ export default function HomePage() {
       if (tier !== 'all' && b.tier !== tier) return false
       if (format !== 'all' && b.format !== format) return false
       if (langFilter !== 'all' && b.lang !== langFilter) return false
-      if (libCategory !== 'all' && (lang === 'bn' ? b.cat : b.catEn) !== libCategory) return false
+      if (!bookMatchesCategory(b, libCategory, lang)) return false
       if (query && !b.title.toLowerCase().includes(query) && !b.author.toLowerCase().includes(query)) return false
       return true
     })

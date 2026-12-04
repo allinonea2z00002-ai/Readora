@@ -84,12 +84,39 @@ Deno.serve(async (req: Request) => {
     //    002_rls.sql does not affect this function.
     const service = createClient(supabaseUrl, serviceRoleKey)
 
-    const { data: book, error: bookError } = await service
+    // The client sends the book's UUID id (requestBookFileUrl(book.id)
+    // in catalog.ts, and the reader opens /read/<book.id>), but older
+    // callers send the slug — accept either. Slug first (the historical
+    // lookup), then id; a UUID never equals a slug, so the old
+    // slug-only lookup 404d every real book and the reader fell back
+    // to the "no content yet" message. maybeSingle() keeps a miss as
+    // a null row instead of an error; an id lookup with a non-UUID
+    // value errors the same way and is also treated as a miss.
+    const bookCols = 'id, slug, tier, file_path, audio_url, deleted_at'
+    const { data: bySlug } = await service
       .from('books')
-      .select('id, slug, tier, file_path, audio_url, deleted_at')
+      .select(bookCols)
       .eq('slug', bookId)
-      .single()
-    if (bookError || !book) {
+      .maybeSingle()
+    let book = bySlug as
+      | {
+          id: string
+          slug: string
+          tier: string
+          file_path: string | null
+          audio_url: string | null
+          deleted_at?: string | null
+        }
+      | null
+    if (!book) {
+      const { data: byId } = await service
+        .from('books')
+        .select(bookCols)
+        .eq('id', bookId)
+        .maybeSingle()
+      book = (byId as typeof book) ?? null
+    }
+    if (!book) {
       return json({ error: 'বইয়ের ফাইল পাওয়া যায়নি।' }, 404)
     }
 

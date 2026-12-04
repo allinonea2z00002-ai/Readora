@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { BOOKS } from '../data/books'
 import type { Book } from '../data/books'
-import { fetchBooks, bookByIdFrom, relatedBooksFrom, requestBookAudioUrl } from '../lib/catalog'
+import { fetchBooks, bookByIdFrom, relatedBooksFrom, requestBookAudioUrl, bookGenres } from '../lib/catalog'
 import { getPublisher } from '../lib/publishers'
 import { logActivity } from '../lib/follows'
 import { isSupabaseConfigured } from '../lib/supabase'
@@ -404,9 +404,16 @@ export default function BookDetailsPage() {
             ) : (
               <span className="rounded-full bg-chip px-3 py-1 text-xs font-bold text-acc">{t('free')}</span>
             )}
-            <span className="rounded-full border border-line bg-glass px-3 py-1 text-xs font-medium">
-              {lang === 'bn' ? book.cat : book.catEn}
-            </span>
+            {/* Multi-genre (020): every genre of the book gets a chip;
+                a book with no join rows shows just its primary genre. */}
+            {bookGenres(book, lang).map((name) => (
+              <span
+                key={name}
+                className="rounded-full border border-line bg-glass px-3 py-1 text-xs font-medium"
+              >
+                {name}
+              </span>
+            ))}
             <span className="rounded-full border border-line bg-glass px-3 py-1 text-xs font-medium">
               {book.lang === 'bn' ? t('bnLang') : t('enLang')}
             </span>

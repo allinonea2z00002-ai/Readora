@@ -301,7 +301,12 @@ export interface UploadBookInput {
   title: string
   authorName: string
   description: string
+  /** Primary genre slug (first genre). Kept for the author flow, which
+   *  still picks one genre — the admin form passes categorySlugs. */
   categorySlug: string
+  /** Multi-genre (020): all picked genre slugs, first = primary.
+   *  When non-empty it wins over categorySlug. */
+  categorySlugs?: string[]
   lang: 'bn' | 'en'
   format: 'PDF' | 'EPUB'
   tier: 'free' | 'premium'
@@ -362,17 +367,28 @@ export async function uploadAuthorBook(
     coverUrl = supabase.storage.from('covers').getPublicUrl(coverPath).data.publicUrl
   }
 
-  let categoryId: string | null = null
-  if (input.categorySlug) {
+  // Multi-genre (020): resolve every picked slug to an id, in order —
+  // the first is the primary genre (books.category_id), the full set
+  // goes to the book_categories join table below.
+  const genreSlugs = (
+    input.categorySlugs?.length ? input.categorySlugs : input.categorySlug ? [input.categorySlug] : []
+  ).filter(Boolean)
+  let categoryIds: string[] = []
+  if (genreSlugs.length > 0) {
     const { data } = await supabase
       .from('categories')
-      .select('id')
-      .eq('slug', input.categorySlug)
-      .maybeSingle()
-    categoryId = (data as { id?: string } | null)?.id ?? null
+      .select('id, slug')
+      .in('slug', genreSlugs)
+    const bySlug = new Map(
+      ((data ?? []) as Array<{ id: string; slug: string }>).map((r) => [r.slug, r.id]),
+    )
+    categoryIds = genreSlugs
+      .map((s) => bySlug.get(s))
+      .filter((x): x is string => typeof x === 'string')
   }
+  const categoryId = categoryIds[0] ?? null
 
-  const { error: insertError } = await supabase
+  const { data: inserted, error: insertError } = await supabase
     .from('books')
     .insert({
       slug,
@@ -391,14 +407,25 @@ export async function uploadAuthorBook(
       author_id: input.userId,
       status: input.status ?? 'pending',
     })
-    .select('slug')
+    .select('id, slug')
     .single()
-  if (insertError) {
+  if (insertError || !inserted) {
     await supabase.storage.from('book-files').remove([filePath])
     if (coverPath) await supabase.storage.from('covers').remove([coverPath])
-    return { ok: false, error: insertError.message }
+    return { ok: false, error: insertError?.message ?? 'insert failed' }
   }
-  return { ok: true, slug }
+  // Best-effort join rows: before migration 020 runs, the
+  // book_categories table does not exist yet — the upload must still
+  // succeed with the primary category_id above, so a failure here is
+  // only warned about, never fatal.
+  const insertedRow = inserted as { id?: string; slug?: string }
+  if (categoryIds.length > 0 && insertedRow.id) {
+    const { error: joinError } = await supabase
+      .from('book_categories')
+      .insert(categoryIds.map((cid) => ({ book_id: insertedRow.id, category_id: cid })))
+    if (joinError) console.warn('book_categories insert skipped:', joinError.message)
+  }
+  return { ok: true, slug: insertedRow.slug ?? slug }
 }
 
 // ------------------------------------------------------------------ sales

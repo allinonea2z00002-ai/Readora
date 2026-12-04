@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { BOOKS } from '../data/books'
 import type { Book } from '../data/books'
-import { fetchBooks } from '../lib/catalog'
+import { fetchBooks, bookGenres, bookMatchesCategory } from '../lib/catalog'
 import { listWishlist } from '../lib/wishlist'
 import { fetchOwnedBookSlugs } from '../lib/purchases'
 import { isSupabaseConfigured } from '../lib/supabase'
@@ -106,10 +106,12 @@ export default function LibraryPage() {
     const seen = new Set<string>()
     const list: string[] = ['all']
     for (const b of books) {
-      const c = lang === 'bn' ? b.cat : b.catEn
-      if (!seen.has(c)) {
-        seen.add(c)
-        list.push(c)
+      // Multi-genre (020): every genre of every book gets a chip.
+      for (const c of bookGenres(b, lang)) {
+        if (!seen.has(c)) {
+          seen.add(c)
+          list.push(c)
+        }
       }
     }
     return list
@@ -121,7 +123,7 @@ export default function LibraryPage() {
       if (tier !== 'all' && b.tier !== tier) return false
       if (format !== 'all' && b.format !== format) return false
       if (langFilter !== 'all' && b.lang !== langFilter) return false
-      if (category !== 'all' && (lang === 'bn' ? b.cat : b.catEn) !== category) return false
+      if (!bookMatchesCategory(b, category, lang)) return false
       if (query && !b.title.toLowerCase().includes(query) && !b.author.toLowerCase().includes(query)) return false
       return true
     })

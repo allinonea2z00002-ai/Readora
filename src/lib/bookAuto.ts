@@ -252,3 +252,148 @@ export function extractAllForBook(
     quiz: extractQuiz(bookSlug, pastedText),
   }
 }
+
+// ------------------------------------------------------------------
+// Description from the book file itself — extractive, NOT AI.
+// `extractDescriptionFromFile` reads real text out of the uploaded
+// PDF (first 1–2 pages, pdfjs-dist — already a dependency, same
+// library PdfReader uses) or EPUB (first sections, epubjs — already
+// a dependency, same loading as searchEpub in bookSearch.ts), then
+// picks the first 2–3 meaningful sentences exactly like
+// extractSummary above (length 40–400 chars, opening only). No
+// invented content: a scanned-image PDF has no text layer, so it
+// yields '' and the caller falls back to the template below.
+// The heavy libraries are dynamic-imported so the admin bundle does
+// not pay for pdf.js / epub.js until a file is actually chosen.
+// ------------------------------------------------------------------
+
+/** Collapse whitespace runs and cap the source text before splitting. */
+function cleanFileText(raw: string): string {
+  return String(raw ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 3000)
+}
+
+async function extractPdfText(file: File): Promise<string> {
+  const pdfjs = await import('pdfjs-dist')
+  const worker = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default
+  pdfjs.GlobalWorkerOptions.workerSrc = worker
+  const doc = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise
+  try {
+    const parts: string[] = []
+    const pages = Math.min(doc.numPages, 2)
+    for (let n = 1; n <= pages; n++) {
+      const page = await doc.getPage(n)
+      const content = await page.getTextContent()
+      // pdf.js splits a page into items (often one per word/line) —
+      // join with a space, same as searchPdf in bookSearch.ts.
+      parts.push(
+        (content?.items ?? [])
+          .map((item) => (typeof (item as { str?: unknown }).str === 'string' ? (item as { str: string }).str : ''))
+          .join(' '),
+      )
+      if (parts.join(' ').length >= 2000) break
+    }
+    return cleanFileText(parts.join(' '))
+  } finally {
+    await doc.destroy()
+  }
+}
+
+async function extractEpubText(file: File): Promise<string> {
+  const ePub = (await import('epubjs')).default
+  const book = ePub(await file.arrayBuffer())
+  await book.ready
+  const parts: string[] = []
+  const items: Array<{ load: () => Promise<unknown>; unload: () => void }> =
+    (book.spine?.spineItems ?? []) as Array<{ load: () => Promise<unknown>; unload: () => void }>
+  try {
+    for (const section of items) {
+      let loaded: unknown = null
+      try {
+        loaded = await section.load()
+        // Same plain-text read as sectionText() in bookSearch.ts.
+        const doc = (loaded as { document?: Document })?.document ?? (loaded as Document | null)
+        const text =
+          (doc as Document | null)?.body?.textContent ??
+          (doc as Document | null)?.documentElement?.textContent ??
+          (loaded as { textContent?: string })?.textContent ??
+          ''
+        parts.push(String(text))
+      } catch {
+        // One unreadable section must not kill the extraction.
+      } finally {
+        try {
+          section.unload()
+        } catch {
+          /* a section that never loaded has nothing to unload */
+        }
+      }
+      if (parts.join(' ').length >= 2000 || parts.length >= 3) break
+    }
+  } finally {
+    try {
+      book.destroy()
+    } catch {
+      /* ignore — extraction already has what it needs */
+    }
+  }
+  return cleanFileText(parts.join(' '))
+}
+
+/**
+ * The description for a freshly uploaded book, taken from the book
+ * itself: the first 2–3 meaningful sentences of its real text.
+ * Returns '' when the file has no readable text (e.g. a scanned PDF)
+ * or is not a PDF/EPUB — the caller then falls back to
+ * autoDescriptionForUpload (template) and never blocks the upload.
+ */
+export async function extractDescriptionFromFile(file: File): Promise<string> {
+  const name = (file?.name ?? '').toLowerCase()
+  let text = ''
+  try {
+    if (name.endsWith('.pdf') || file.type === 'application/pdf') {
+      text = await extractPdfText(file)
+    } else if (name.endsWith('.epub') || file.type === 'application/epub+zip') {
+      text = await extractEpubText(file)
+    }
+  } catch {
+    return ''
+  }
+  if (!text) return ''
+  const meaningful = splitSentences(text).filter((s) => s.length >= 40 && s.length <= 400)
+  return meaningful.slice(0, 3).join(' ')
+}
+
+// ------------------------------------------------------------------
+// Auto description for the Admin upload form — rule-based template,
+// NOT AI. FALLBACK ONLY: the description comes from the book file
+// itself (extractDescriptionFromFile above) whenever the file has
+// readable text. This template is used only when extraction yields
+// nothing (e.g. a scanned-image PDF) — it fills the gap from facts
+// the admin already typed (title, author, category): two plain
+// sentences, no plot claims invented, nothing about the story's
+// contents. The admin sees the generated text in the form and can
+// edit it before submitting; the submit handler also falls back to
+// it when the field is still empty, so only the title is required.
+// ------------------------------------------------------------------
+export function autoDescriptionForUpload(input: {
+  title: string
+  authorName?: string
+  categoryName?: string
+  lang?: 'bn' | 'en'
+}): string {
+  const title = (input.title ?? '').trim()
+  const author = (input.authorName ?? '').trim()
+  const category = (input.categoryName ?? '').trim()
+  if (!title) return ''
+  if ((input.lang ?? 'bn') === 'en') {
+    const what = category ? `a ${category} book` : 'a book'
+    const by = author ? ` by ${author}` : ''
+    return `“${title}” — ${what}${by}. A book for readers who love a good story.`
+  }
+  const what = category ? `একটি ${category} বই` : 'একটি বই'
+  const by = author ? `${author}-এর লেখা ` : ''
+  return `${title} — ${by}${what}। ভালো বই পড়ার আনন্দ যারা খোঁজেন, তাদের জন্য এই বইটি।`
+}

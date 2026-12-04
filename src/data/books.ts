@@ -11,8 +11,24 @@
 // raw `book-files` storage path. File URLs come only from the `book-file-url`
 // Edge Function as short-lived signed URLs, after the server-side premium
 // check (see src/lib/catalog.ts: requestBookFileUrl).
+/** One genre of a book — from the book_categories join table
+ *  (migration 020) or, before 020 runs, the book's primary category. */
+export type BookGenre = {
+  /** Category slug ('' for the pre-020 primary-category fallback, which
+   *  only carries the names — filtering matches by name, not slug). */
+  slug: string
+  bn: string
+  en: string
+}
+
 export type Book = {
   id: string;
+  /** books.id (UUID) — needed only to join book_categories; the slug
+   *  (`id` above) stays the route key everywhere. */
+  uuid?: string;
+  /** All genres of the book (020). Primary genre first; a book with no
+   *  join rows yet carries just its primary category here. */
+  genres?: BookGenre[];
   title: string;
   author: string;
   cat: string;

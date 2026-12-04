@@ -18,7 +18,15 @@ export type PdfReaderProps = {
 };
 
 /** Reading mode: 'page' = one page at a time (default), 'scroll' = one
- *  continuous vertical scroll. Persisted in localStorage. */
+ *  continuous vertical scroll. Persisted in localStorage.
+ *
+ *  NOTE — text/reflow mode ("লেখা") was investigated in Dec 2026 and
+ *  deliberately NOT shipped: this book's PDF has a broken ToUnicode map
+ *  (several pre-base Bengali vowel glyphs map to nothing, and ligature
+ *  glyphs duplicate their vowels), so pdf.js getTextContent returns
+ *  wrong Bengali words (e.g. টেকনাফে → টেকেনাফে, দেখছি → দেখেছি) and
+ *  the corruption is not repairable from the extracted text alone.
+ *  A reflow mode needs a PDF whose text layer is correctly encoded. */
 type ReadMode = 'page' | 'scroll';
 const MODE_KEY = 'readora_pdf_read_mode';
 
@@ -29,6 +37,64 @@ function readStoredMode(): ReadMode {
     return 'page';
   }
 }
+
+/** Bitmap render scale: the PDF is rendered at zoom × the phone's
+ *  pixel density (at least 2×), so text stays crisp at every zoom —
+ *  zooming out used to render at a flat 2×zoom, which on a dense phone
+ *  screen is fewer pixels than the screen shows, so the text looked
+ *  blurry. Capped at 4× so a zoomed-in page never turns into a giant
+ *  bitmap that eats memory. */
+function renderScale(zoom: number): number {
+  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  return Math.min(zoom * Math.max(2, dpr), 4);
+}
+
+/** Render one PDF page to an off-screen canvas and hand the finished
+ *  bitmap back. The visible canvas is only touched once the bitmap is
+ *  complete (drawImage), so the old page stays visible while the new
+ *  one renders — never a blank flash or a stretched stale bitmap.
+ *  Returns a promise that resolves to the bitmap (null when cancelled
+ *  or failed) plus a cancel() that stops the render. */
+function renderPageBitmap(
+  doc: pdfjsLib.PDFDocumentProxy,
+  pageNum: number,
+  scale: number,
+): { promise: Promise<HTMLCanvasElement | null>; cancel: () => void } {
+  const off = document.createElement('canvas');
+  let cancelled = false;
+  let task: pdfjsLib.RenderTask | null = null;
+  const promise = doc
+    .getPage(pageNum)
+    .then((pdfPage) => {
+      if (cancelled) return null;
+      const viewport = pdfPage.getViewport({ scale });
+      const ctx = off.getContext('2d');
+      if (!ctx) return null;
+      off.width = viewport.width;
+      off.height = viewport.height;
+      task = pdfPage.render({ canvasContext: ctx, viewport });
+      return task.promise.then(() => (cancelled ? null : off)).catch(() => null);
+    })
+    .catch(() => null);
+  return {
+    promise,
+    cancel: () => {
+      cancelled = true;
+      if (task) task.cancel();
+    },
+  };
+}
+
+/** Paint a finished bitmap onto a visible canvas in one synchronous
+ *  step (drawImage) — the swap itself never shows a half-drawn page. */
+function blitBitmap(canvas: HTMLCanvasElement, bmp: HTMLCanvasElement) {
+  canvas.width = bmp.width;
+  canvas.height = bmp.height;
+  const ctx = canvas.getContext('2d');
+  if (ctx) ctx.drawImage(bmp, 0, 0);
+}
+
+type Turn = { to: number; dir: 'next' | 'prev'; ready: boolean };
 
 export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: PdfReaderProps) {
   const { lang, theme, t, toast } = useApp();
@@ -52,8 +118,8 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
         : 'w-16 rounded-lg border border-line bg-input px-2 py-1.5 text-center text-ink'
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const turnCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const docRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
-  const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
   const onProgressRef = useRef(onProgress);
   onProgressRef.current = onProgress;
   const startPageRef = useRef(startPage ?? 1);
@@ -73,18 +139,132 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
 
   // ---- reading mode: 'page' (default) or 'scroll', persisted ----
   const [mode, setMode] = useState<ReadMode>(readStoredMode);
-  // ---- page-turn animation direction ('next' = slide in from the
-  // right, 'prev' = from the left). Set in goTo; the page-mode wrapper
-  // remounts per page (key={page}) so the animation replays once.
-  const [animDir, setAnimDir] = useState<'next' | 'prev'>('next');
-  const setReadMode = useCallback((m: ReadMode) => {
-    setMode(m);
-    try {
-      window.localStorage.setItem(MODE_KEY, m);
-    } catch {
-      /* private mode — the choice just won't persist */
+
+  // ---- page-turn crossfade (page mode) ----
+  // The old turn felt abrupt because the wrapper remounted per page
+  // (key={page}): the outgoing page vanished instantly and the new
+  // canvas started blank until its render finished. Now the main canvas
+  // keeps showing the old page while the target page renders into an
+  // overlay canvas; the overlay then fades/slides in OVER the old page
+  // (~300 ms) and only on animation end is its bitmap painted onto the
+  // main canvas and the page committed. Rapid turns settle the
+  // in-flight turn first, so taps never stack up.
+  const [turn, setTurn] = useState<Turn | null>(null);
+  const turnRef = useRef<Turn | null>(null);
+  useEffect(() => {
+    turnRef.current = turn;
+  }, [turn]);
+  // What the main canvas currently shows — a re-render is skipped when
+  // it already matches the page + zoom (e.g. just committed from a
+  // turn, whose bitmap was painted there directly).
+  const paintedRef = useRef<{ page: number; zoom: number } | null>(null);
+  // The zoom the main canvas actually displays. The wrapper's width
+  // follows this, not the target zoom, so a zoom change never stretches
+  // the stale bitmap while the new one renders — width and bitmap swap
+  // together when the render lands.
+  const [shownZoom, setShownZoom] = useState(1);
+  const zoomRef = useRef(zoom);
+  useEffect(() => {
+    zoomRef.current = zoom;
+  }, [zoom]);
+  const pageRef = useRef(page);
+  pageRef.current = page;
+
+  /** Paint the finished turn bitmap onto the main canvas and commit
+   *  the page. No-op when the turn never rendered (its canvas is
+   *  empty) — the main render effect then draws the page fresh. */
+  const commitTurn = useCallback(() => {
+    const t = turnRef.current;
+    if (!t || !t.ready) return;
+    const overlay = turnCanvasRef.current;
+    const main = canvasRef.current;
+    if (overlay && overlay.width > 1 && main) {
+      blitBitmap(main, overlay);
+      paintedRef.current = { page: t.to, zoom: zoomRef.current };
+      setShownZoom(zoomRef.current);
     }
+    setPage(t.to);
+    setTurn(null);
   }, []);
+
+  /** Settle an in-flight turn before doing something that changes the
+   *  page or zoom (turning again, zooming, switching mode): commit it
+   *  if its bitmap is ready, otherwise jump straight to its page so
+   *  the main render effect draws it fresh. */
+  const settleTurn = useCallback(() => {
+    const t = turnRef.current;
+    if (!t) return;
+    if (t.ready) commitTurn();
+    else {
+      setPage(t.to);
+      setTurn(null);
+    }
+  }, [commitTurn]);
+
+  const startTurn = useCallback(
+    (target: number) => {
+      if (!total) return;
+      const to = Math.min(Math.max(1, target), total);
+      const from = turnRef.current ? turnRef.current.to : pageRef.current;
+      if (to === from) return;
+      settleTurn();
+      setTurn({ to, dir: to > from ? 'next' : 'prev', ready: false });
+    },
+    [total, settleTurn],
+  );
+
+  // Render the turn's target page into the overlay canvas (off-screen
+  // bitmap first, then blit — the overlay stays invisible until its
+  // bitmap is ready, so the old page is never covered by a blank).
+  useEffect(() => {
+    if (mode !== 'page' || !turn || turn.ready) return;
+    const doc = docRef.current;
+    const canvas = turnCanvasRef.current;
+    if (!doc || !canvas || loading || error) return;
+    const { promise, cancel } = renderPageBitmap(doc, turn.to, renderScale(zoom));
+    let alive = true;
+    promise.then((bmp) => {
+      if (!alive) return;
+      if (bmp) blitBitmap(canvas, bmp);
+      setTurn((cur) => (cur && cur.to === turn.to ? { ...cur, ready: true } : cur));
+    });
+    return () => {
+      alive = false;
+      cancel();
+    };
+  }, [turn, mode, zoom, loading, error]);
+
+  // Safety net: if the turn animation's animationend never fires, the
+  // turn still commits shortly after its 300 ms animation.
+  useEffect(() => {
+    if (!turn?.ready) return;
+    const to = turn.to;
+    const timer = setTimeout(() => {
+      if (turnRef.current?.to === to) commitTurn();
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [turn?.ready, turn?.to, commitTurn]);
+
+  const setReadMode = useCallback(
+    (m: ReadMode) => {
+      settleTurn();
+      setMode(m);
+      try {
+        window.localStorage.setItem(MODE_KEY, m);
+      } catch {
+        /* private mode — the choice just won't persist */
+      }
+    },
+    [settleTurn],
+  );
+
+  const changeZoom = useCallback(
+    (next: number) => {
+      settleTurn();
+      setZoom(next);
+    },
+    [settleTurn],
+  );
 
   // ---- scroll mode: one canvas per page, rendered lazily ----
   // Only pages near the viewport (visible ±1, via IntersectionObserver)
@@ -92,7 +272,7 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
   // and their canvas blanked, so a 57-page book never holds 57 bitmaps.
   const pageWrapRefs = useRef(new Map<number, HTMLDivElement>());
   const pageCanvasRefs = useRef(new Map<number, HTMLCanvasElement>());
-  const renderTasksRef = useRef(new Map<number, pdfjsLib.RenderTask>());
+  const renderTasksRef = useRef(new Map<number, { cancel: () => void }>());
   // page -> zoom it was rendered at (a re-render is needed on zoom change)
   const renderedRef = useRef<Record<number, number>>({});
   const [nearPages, setNearPages] = useState<ReadonlySet<number>>(new Set());
@@ -100,8 +280,6 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
   // Width/height ratio of page 1 — wrappers keep it so the scroll
   // position never jumps when a canvas is blanked or not yet rendered.
   const [pageRatio, setPageRatio] = useState<number | null>(null);
-  const pageRef = useRef(page);
-  pageRef.current = page;
 
   useEffect(() => {
     nearPagesRef.current = nearPages;
@@ -129,6 +307,9 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
     setPage(Math.max(1, startPageRef.current));
     setPageRatio(null);
     renderedRef.current = {};
+    paintedRef.current = null;
+    setShownZoom(1);
+    setTurn(null);
     renderTasksRef.current.forEach((task) => task.cancel());
     renderTasksRef.current.clear();
     const task = pdfjsLib.getDocument({ url: fileUrl });
@@ -171,41 +352,28 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
     };
   }, [fileUrl]);
 
-  // Render the current page at 2x scale (page mode only).
+  // Render the current page (page mode only). The bitmap is rendered
+  // off-screen first and blitted in one step, so a zoom change never
+  // shows a blank or stretched canvas mid-render.
   useEffect(() => {
     if (mode !== 'page') return;
     const doc = docRef.current;
     const canvas = canvasRef.current;
     if (!doc || !canvas || loading || error) return;
-    let cancelled = false;
-    void doc.getPage(page).then((pdfPage) => {
-      if (cancelled) return;
-      const viewport = pdfPage.getViewport({ scale: 2 * zoom });
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      canvas.width = viewport.width;
-      canvas.height = viewport.height;
-      // Zoom changes the DISPLAYED size, not just the sharpness: at
-      // zoom 1 the page fits the container; above 1 it gets wider and
-      // the container scrolls sideways (pan); below 1 it shrinks and
-      // stays centred. (It used to be always '100%', so +/− only
-      // changed sharpness and the user rightly said zoom did nothing.)
-      canvas.style.width = `${zoom * 100}%`;
-      canvas.style.height = 'auto';
-      canvas.style.maxWidth = 'none';
-      canvas.style.margin = zoom > 1 ? '0' : '0 auto';
-      const renderTask = pdfPage.render({ canvasContext: ctx, viewport });
-      renderTaskRef.current = renderTask;
-      void renderTask.promise.catch(() => {
-        /* superseded by a newer render */
-      });
+    // Already showing exactly this page at this zoom (e.g. just
+    // committed from a turn — the bitmap was painted there directly).
+    if (paintedRef.current?.page === page && paintedRef.current?.zoom === zoom) return;
+    const { promise, cancel } = renderPageBitmap(doc, page, renderScale(zoom));
+    let alive = true;
+    promise.then((bmp) => {
+      if (!alive || !bmp || !canvasRef.current) return;
+      blitBitmap(canvasRef.current, bmp);
+      paintedRef.current = { page, zoom };
+      setShownZoom(zoom);
     });
     return () => {
-      cancelled = true;
-      if (renderTaskRef.current) {
-        renderTaskRef.current.cancel();
-        renderTaskRef.current = null;
-      }
+      alive = false;
+      cancel();
     };
   }, [page, zoom, loading, error, total, mode]);
 
@@ -239,33 +407,20 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
       prev.cancel();
       renderTasksRef.current.delete(p);
     }
-    void doc
-      .getPage(p)
-      .then((pdfPage) => {
-        // The page may have scrolled away while its data was loading.
-        if (!nearPagesRef.current.has(p)) return;
-        const viewport = pdfPage.getViewport({ scale: 2 * scaleZoom });
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        canvas.style.width = '100%';
-        canvas.style.height = '100%';
-        const task = pdfPage.render({ canvasContext: ctx, viewport });
-        renderTasksRef.current.set(p, task);
-        void task.promise
-          .then(() => {
-            renderTasksRef.current.delete(p);
-            renderedRef.current[p] = scaleZoom;
-          })
-          .catch(() => {
-            renderTasksRef.current.delete(p);
-            /* cancelled / superseded */
-          });
-      })
-      .catch(() => {
-        /* page fetch failed — stays blank, retried on revisit */
-      });
+    // Off-screen bitmap first, then blit: the old bitmap stays visible
+    // while the new one renders, so a zoom change never flashes blank.
+    const { promise, cancel } = renderPageBitmap(doc, p, renderScale(scaleZoom));
+    renderTasksRef.current.set(p, { cancel });
+    promise.then((bmp) => {
+      renderTasksRef.current.delete(p);
+      if (!bmp) return;
+      // The page may have scrolled away while its data was loading.
+      if (!nearPagesRef.current.has(p)) return;
+      const c = pageCanvasRefs.current.get(p);
+      if (!c) return;
+      blitBitmap(c, bmp);
+      renderedRef.current[p] = scaleZoom;
+    });
   }, []);
 
   // Track which pages are near the viewport (visible ±1 page).
@@ -397,18 +552,19 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
         setPage(target);
         scrollToPage(target, 'smooth');
       } else {
-        if (target !== pageRef.current) {
-          setAnimDir(target > pageRef.current ? 'next' : 'prev');
-        }
-        setPage(target);
+        startTurn(target);
       }
     },
-    [total, pokeChrome, mode, scrollToPage],
+    [total, pokeChrome, mode, scrollToPage, startTurn],
   );
 
   // ---- in-book search (Batch 2): pdf.js getTextContent per page.
   // Canvas-only rendering, so a jump lands on the page and the matched
   // snippet is shown as a toast (no in-page highlight is possible).
+  // NOTE: search uses the PDF's text layer — for this book that layer
+  // is partly corrupted (broken ToUnicode, see the ReadMode note
+  // above), so some Bengali words may not match. The reader itself is
+  // unaffected: it shows the rendered page, not the text layer.
   const handleSearch = useCallback(async (query: string) => {
     const doc = docRef.current;
     if (!doc) return;
@@ -590,14 +746,42 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
               </div>
             ) : (
               <div
-                key={page}
                 onTouchStart={onTouchStart}
                 onTouchEnd={onTouchEnd}
                 onClick={onPageTap}
                 onDoubleClick={(e) => e.stopPropagation()}
-                className={`overflow-x-auto ${animDir === 'prev' ? 'pdf-page-anim-prev' : 'pdf-page-anim-next'}`}
+                className="overflow-x-auto"
               >
-                <canvas ref={canvasRef} className="block rounded-lg shadow-card bg-white" />
+                {/* The wrapper's width follows shownZoom (the zoom the
+                    canvas actually displays), so a zoom change never
+                    stretches the old bitmap while the new one renders. */}
+                <div
+                  className="relative"
+                  style={{
+                    width: `${shownZoom * 100}%`,
+                    margin: shownZoom > 1 ? '0' : '0 auto',
+                  }}
+                >
+                  <canvas
+                    ref={canvasRef}
+                    className="block w-full rounded-lg shadow-card bg-white"
+                    style={{ height: 'auto' }}
+                  />
+                  {turn && (
+                    <canvas
+                      ref={turnCanvasRef}
+                      key={turn.to}
+                      onAnimationEnd={commitTurn}
+                      className={`pointer-events-none absolute inset-0 block h-full w-full rounded-lg shadow-card bg-white ${
+                        turn.ready
+                          ? turn.dir === 'prev'
+                            ? 'pdf-turn-in-prev'
+                            : 'pdf-turn-in-next'
+                          : 'opacity-0'
+                      }`}
+                    />
+                  )}
+                </div>
               </div>
             )}
 
@@ -677,7 +861,7 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
               <div className="mt-2 flex items-center justify-center gap-3 text-sm">
                 <button
                   type="button"
-                  onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))}
+                  onClick={() => changeZoom(Math.max(0.5, +(zoom - 0.25).toFixed(2)))}
                   disabled={zoom <= 0.5}
                   className={ctrlBtnCls}
                   aria-label="Zoom out"
@@ -687,7 +871,7 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
                 <span className="w-14 text-center text-mut">{Math.round(zoom * 100)}%</span>
                 <button
                   type="button"
-                  onClick={() => setZoom((z) => Math.min(2, +(z + 0.25).toFixed(2)))}
+                  onClick={() => changeZoom(Math.min(2, +(zoom + 0.25).toFixed(2)))}
                   disabled={zoom >= 2}
                   className={ctrlBtnCls}
                   aria-label="Zoom in"

@@ -11,7 +11,7 @@
 //
 // The panel itself stays mounted while closed — it is only hidden with
 // CSS — because unmounting AmbientSounds would stop playback. The
-// toggle button sits left of the FocusTimer button (bottom-36), so the
+// toggle button sits left of the FocusTimer button (bottom-48), so the
 // two floating buttons never overlap; the two PANELS share one sheet
 // slot (src/lib/readerPanels.ts), so opening the timer closes this
 // panel and vice versa — they can never overlap.
@@ -31,14 +31,16 @@ export default function ReaderAmbient() {
   return (
     <>
       {/* Floating entry button — always visible while reading. It sits
-          above the PDF reader's single bottom control bar (bottom-36),
-          so it never covers the zoom / page controls. */}
+          above the PDF reader's single bottom control bar (bottom-48:
+          the bar is ~115 px tall plus safe-area, so 192 px clears it
+          with room to spare), so it never covers the zoom / page
+          controls. */}
       <button
         type="button"
         onClick={() => toggleReaderPanel('ambient')}
         aria-label={t('ambientTitle')}
         aria-expanded={open}
-        className="fixed bottom-36 right-[4.75rem] z-40 grid h-12 w-12 place-items-center rounded-full border border-line bg-glass text-ink shadow-card backdrop-blur"
+        className="fixed bottom-48 right-[4.75rem] z-40 grid h-12 w-12 place-items-center rounded-full border border-line bg-glass text-ink shadow-card backdrop-blur"
       >
         <svg
           viewBox="0 0 24 24"
@@ -60,7 +62,7 @@ export default function ReaderAmbient() {
       {/* Panel — always mounted (hidden, not unmounted) so closing it
           never stops playback. */}
       <div
-        className={`card fixed bottom-52 right-4 z-40 w-80 max-w-[calc(100vw-2rem)] p-4 ${open ? '' : 'hidden'}`}
+        className={`card fixed bottom-64 right-4 z-40 w-80 max-w-[calc(100vw-2rem)] p-4 ${open ? '' : 'hidden'}`}
         role="dialog"
         aria-label={t('ambientTitle')}
       >

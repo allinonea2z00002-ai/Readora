@@ -296,6 +296,20 @@ function fileExt(name: string): string {
   return m ? m[1] : 'pdf'
 }
 
+/** Resolve genre slugs to category ids, in order (first = primary). */
+async function resolveCategoryIds(genreSlugs: string[]): Promise<string[]> {
+  const slugs = genreSlugs.filter(Boolean)
+  if (slugs.length === 0) return []
+  const { data } = await supabase
+    .from('categories')
+    .select('id, slug')
+    .in('slug', slugs)
+  const bySlug = new Map(
+    ((data ?? []) as Array<{ id: string; slug: string }>).map((r) => [r.slug, r.id]),
+  )
+  return slugs.map((s) => bySlug.get(s)).filter((x): x is string => typeof x === 'string')
+}
+
 export interface UploadBookInput {
   userId: string
   title: string
@@ -373,19 +387,7 @@ export async function uploadAuthorBook(
   const genreSlugs = (
     input.categorySlugs?.length ? input.categorySlugs : input.categorySlug ? [input.categorySlug] : []
   ).filter(Boolean)
-  let categoryIds: string[] = []
-  if (genreSlugs.length > 0) {
-    const { data } = await supabase
-      .from('categories')
-      .select('id, slug')
-      .in('slug', genreSlugs)
-    const bySlug = new Map(
-      ((data ?? []) as Array<{ id: string; slug: string }>).map((r) => [r.slug, r.id]),
-    )
-    categoryIds = genreSlugs
-      .map((s) => bySlug.get(s))
-      .filter((x): x is string => typeof x === 'string')
-  }
+  const categoryIds = await resolveCategoryIds(genreSlugs)
   const categoryId = categoryIds[0] ?? null
 
   const { data: inserted, error: insertError } = await supabase
@@ -426,6 +428,125 @@ export async function uploadAuthorBook(
     if (joinError) console.warn('book_categories insert skipped:', joinError.message)
   }
   return { ok: true, slug: insertedRow.slug ?? slug }
+}
+
+export interface UpdateBookInput {
+  /** books.slug — the row key; the slug never changes on edit, so
+   *  links and bookmarks keep working after a title change. */
+  slug: string
+  /** books.id (UUID) — the book_categories join key. */
+  bookId: string
+  userId: string
+  title: string
+  authorName: string
+  description: string
+  /** Multi-genre (020): all picked genre slugs, first = primary. */
+  categorySlugs?: string[]
+  lang: 'bn' | 'en'
+  format: 'PDF' | 'EPUB'
+  tier: 'free' | 'premium'
+  priceBdt: number
+  pages: number | null
+  /** New book file — when null/omitted the existing file_path is kept. */
+  file?: File | null
+  /** New cover — when null/omitted the existing cover_url is kept. */
+  cover?: File | null
+}
+
+/**
+ * Edit an existing book (admin panel). Updates the books row by slug —
+ * title, author, description, primary category, language, format, tier,
+ * price, pages — and replaces the book_categories join rows with the
+ * new genre set. The status is NEVER touched (a published book stays
+ * published, a draft stays a draft) and neither is the slug. A new
+ * file/cover replaces file_path/cover_url only when one is uploaded;
+ * otherwise the existing values are kept. Join-table replacement is
+ * best-effort like the create path — the edit already succeeded when
+ * the row update lands, so a missing book_categories table (020 not
+ * run yet) only warns and never fails the edit. On update failure,
+ * newly uploaded objects are removed again on a best-effort basis.
+ */
+export async function updateAuthorBook(
+  input: UpdateBookInput,
+): Promise<{ ok: boolean; error?: string }> {
+  if (!isSupabaseConfigured()) return { ok: false, error: 'demo' }
+  const stamp = Date.now()
+  let filePath: string | null = null
+  if (input.file) {
+    filePath = `${input.userId}/${input.slug}-${stamp}.${fileExt(input.file.name)}`
+    const { error: fileError } = await supabase.storage
+      .from('book-files')
+      .upload(filePath, input.file, {
+        contentType: input.file.type || undefined,
+        upsert: false,
+      })
+    if (fileError) return { ok: false, error: fileError.message }
+  }
+
+  let coverUrl: string | null = null
+  let coverPath: string | null = null
+  if (input.cover) {
+    coverPath = `author-covers/${input.userId}/${input.slug}-${stamp}.${fileExt(input.cover.name)}`
+    const { error: coverError } = await supabase.storage
+      .from('covers')
+      .upload(coverPath, input.cover, {
+        contentType: input.cover.type || undefined,
+        upsert: false,
+      })
+    if (coverError) {
+      if (filePath) await supabase.storage.from('book-files').remove([filePath])
+      return { ok: false, error: coverError.message }
+    }
+    coverUrl = supabase.storage.from('covers').getPublicUrl(coverPath).data.publicUrl
+  }
+
+  const categoryIds = await resolveCategoryIds(input.categorySlugs ?? [])
+  const patch: Record<string, unknown> = {
+    title: input.title.trim(),
+    author: input.authorName.trim(),
+    category_id: categoryIds[0] ?? null,
+    lang: input.lang,
+    format: input.format,
+    tier: input.tier,
+    price_bdt: input.tier === 'premium' ? Math.max(0, Math.round(input.priceBdt)) : 0,
+    pages: input.pages,
+    desc_bn: input.description.trim(),
+    desc_en: input.description.trim(),
+  }
+  // Only a newly uploaded file/cover replaces the stored one.
+  if (filePath) patch.file_path = filePath
+  if (coverUrl) patch.cover_url = coverUrl
+
+  const { error: updateError } = await supabase
+    .from('books')
+    .update(patch)
+    .eq('slug', input.slug)
+    .select('id')
+    .single()
+  if (updateError) {
+    if (filePath) await supabase.storage.from('book-files').remove([filePath])
+    if (coverPath) await supabase.storage.from('covers').remove([coverPath])
+    return { ok: false, error: updateError.message }
+  }
+
+  // Replace the join rows with the new genre set. A failed delete
+  // (table missing before 020) skips the insert too — the row update
+  // above already succeeded, so this is best-effort only.
+  if (input.bookId) {
+    const { error: delError } = await supabase
+      .from('book_categories')
+      .delete()
+      .eq('book_id', input.bookId)
+    if (delError) {
+      console.warn('book_categories delete skipped:', delError.message)
+    } else if (categoryIds.length > 0) {
+      const { error: joinError } = await supabase
+        .from('book_categories')
+        .insert(categoryIds.map((cid) => ({ book_id: input.bookId, category_id: cid })))
+      if (joinError) console.warn('book_categories insert skipped:', joinError.message)
+    }
+  }
+  return { ok: true }
 }
 
 // ------------------------------------------------------------------ sales

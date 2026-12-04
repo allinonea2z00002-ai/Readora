@@ -14,12 +14,13 @@ import {
   reviewAuthorApplication,
   reviewBook,
   setBookStatus,
+  updateAuthorBook,
   uploadAuthorBook,
 } from '../lib/authors'
 import type { AuthorApplication, AuthorBook, PayoutRequest } from '../lib/authors'
 import { listPublishers } from '../lib/publishers'
 import type { Publisher } from '../lib/publishers'
-import { fetchBooks } from '../lib/catalog'
+import { fetchBookBySlug, fetchBooks } from '../lib/catalog'
 import { notifyPriceDrop } from '../lib/notifications'
 import { extractCharacters, extractCharactersFromText } from '../lib/characterAuto'
 import type { AutoCharacterCandidate } from '../lib/characterAuto'
@@ -233,6 +234,18 @@ export default function AdminPage() {
   const [upCoverFile, setUpCoverFile] = useState<File | null>(null)
   const [upPublishNow, setUpPublishNow] = useState(true)
   const [upUploading, setUpUploading] = useState(false)
+  // Edit mode: editing an existing book reuses the upload form below.
+  // editSlug is the books.slug being edited (null = create mode);
+  // editBookId is the books.id UUID for the book_categories join rows;
+  // editCoverUrl is the current cover, shown until a new one is picked.
+  const [editSlug, setEditSlug] = useState<string | null>(null)
+  const [editBookId, setEditBookId] = useState('')
+  const [editCoverUrl, setEditCoverUrl] = useState<string | null>(null)
+  // Bumping upFormKey remounts the file inputs, clearing a previously
+  // chosen file from the DOM (setting the File state to null alone
+  // does not clear an <input type="file">).
+  const [upFormKey, setUpFormKey] = useState(0)
+  const upFormRef = useRef<HTMLFormElement | null>(null)
   // Persistent upload error shown directly under the "বই আপলোড করুন"
   // button. showToast() renders at the top of the page and auto-hides
   // after 4 s, so an admin scrolled down to the button never saw why an
@@ -540,6 +553,80 @@ export default function AdminPage() {
     setUpSuccess(tx('autoDescFilled', 'বিবরণ অটো লেখা হয়েছে — চাইলে এডিট করুন।'))
   }
 
+  // Clear every upload-form field back to create mode (used after a
+  // successful edit and when cancelling an edit).
+  function resetUploadForm() {
+    setUpTitle('')
+    setUpAuthorName('')
+    setUpDescription('')
+    setUpDescFromFile(false)
+    setUpCategorySlugs([])
+    setUpPrice('')
+    setUpPages('')
+    setUpBookFile(null)
+    setUpCoverFile(null)
+    setUpPublishNow(true)
+    setEditSlug(null)
+    setEditBookId('')
+    setEditCoverUrl(null)
+    setUpFormKey((k) => k + 1)
+  }
+
+  function cancelEdit() {
+    resetUploadForm()
+    setUpError('')
+    setUpSuccess('')
+  }
+
+  // Edit a published book: fetch the full row and pre-fill the upload
+  // form, then scroll to it. The description shown is the saved one —
+  // auto-description only runs on a new file select while the field is
+  // empty, so entering edit mode never overwrites it. The author field
+  // is left blank when the book uses the 'অজানা লেখক' fallback, so the
+  // admin sees it as "not set" rather than as a typed name.
+  async function startEdit(book: AdminBook) {
+    if (!isSupabaseConfigured()) {
+      showToast(tx('demoNoSave', 'ডেমো মোড — পরিবর্তন শুধু এই স্ক্রিনেই থাকবে।'))
+      return
+    }
+    const full = await fetchBookBySlug(book.slug)
+    if (!full) {
+      showToast(tx('editLoadFail', 'বইয়ের তথ্য লোড করা যায়নি।'))
+      return
+    }
+    setUpTitle(full.title)
+    setUpAuthorName(full.author === 'অজানা লেখক' ? '' : full.author)
+    setUpDescription(full.descBn || full.descEn || '')
+    setUpDescFromFile(false)
+    // Genres: the join set (primary first) when present; otherwise the
+    // primary category matched by name.
+    const genreSlugs = (full.genres ?? [])
+      .map((g) => g.slug)
+      .filter((s) => s && categories.some((c) => c.slug === s))
+    if (genreSlugs.length === 0) {
+      const primary = categories.find(
+        (c) => c.name_bn === full.cat || c.name_en === full.catEn,
+      )
+      if (primary) genreSlugs.push(primary.slug)
+    }
+    setUpCategorySlugs(genreSlugs)
+    setUpBookLang(full.lang)
+    setUpFormat(full.format)
+    setUpTier(full.tier)
+    setUpPrice(full.tier === 'premium' ? String(full.priceBdt ?? '') : '')
+    setUpPages(full.pages ? String(full.pages) : '')
+    setUpBookFile(null)
+    setUpCoverFile(null)
+    setUpPublishNow(true)
+    setEditSlug(full.id)
+    setEditBookId(full.uuid ?? '')
+    setEditCoverUrl(full.coverUrl ?? null)
+    setUpError('')
+    setUpSuccess('')
+    setUpFormKey((k) => k + 1)
+    upFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
   async function submitAdminUpload(e: FormEvent) {
     e.preventDefault()
     if (!user) return
@@ -564,7 +651,9 @@ export default function AdminPage() {
       description = buildAutoDescription()
       if (!upDescription.trim()) setUpDescription(description)
     }
-    if (!upBookFile) {
+    // In edit mode the file is optional — without a new file the
+    // existing file_path stays untouched.
+    if (!upBookFile && !editSlug) {
       setUpError(tx('fileRequired', 'বইয়ের PDF বা EPUB ফাইলটি বেছে নিন।'))
       showToast(tx('fileRequired', 'বইয়ের PDF বা EPUB ফাইলটি বেছে নিন।'))
       return
@@ -582,6 +671,46 @@ export default function AdminPage() {
     }
     setUpError('')
     setUpUploading(true)
+    // Edit mode: update the existing row (status and slug untouched),
+    // then leave edit mode and refresh the table.
+    if (editSlug) {
+      const res = await updateAuthorBook({
+        slug: editSlug,
+        bookId: editBookId,
+        userId: user.id,
+        title: upTitle,
+        authorName: upAuthorName.trim() || 'অজানা লেখক',
+        description,
+        categorySlugs: upCategorySlugs,
+        lang: upBookLang,
+        format: upFormat,
+        tier: upTier,
+        priceBdt: priceNum,
+        pages: upPages.trim() ? Math.max(1, Math.round(Number(upPages))) || null : null,
+        file: upBookFile,
+        cover: upCoverFile,
+      })
+      setUpUploading(false)
+      if (!res.ok) {
+        const msg = res.error ?? tx('bookUpdateFail', 'বই আপডেট করা যায়নি।')
+        setUpError(msg)
+        showToast(msg)
+        return
+      }
+      resetUploadForm()
+      await reloadAdminBooks()
+      const msg = tx('bookUpdated', 'বইটি আপডেট হয়েছে।')
+      setUpSuccess(msg)
+      showToast(msg)
+      return
+    }
+    // Reached only in create mode, where the file check above already
+    // guaranteed a file — this re-narrows the type for TS.
+    if (!upBookFile) {
+      setUpError(tx('fileRequired', 'বইয়ের PDF বা EPUB ফাইলটি বেছে নিন।'))
+      showToast(tx('fileRequired', 'বইয়ের PDF বা EPUB ফাইলটি বেছে নিন।'))
+      return
+    }
     const res = await uploadAuthorBook({
       userId: user.id,
       title: upTitle,
@@ -1222,8 +1351,10 @@ export default function AdminPage() {
           "প্রকাশ করুন" inserts status 'approved' (live immediately);
           "ড্রাফট হিসেবে রাখুন" inserts status 'draft' (019) — visible
           only in the draft list below until published. */}
-      <form onSubmit={submitAdminUpload} className="card mt-3 space-y-3 p-4">
-        <h3 className="text-base font-bold">{tx('adminUploadBook', 'বই আপলোড করুন')}</h3>
+      <form ref={upFormRef} onSubmit={submitAdminUpload} className="card mt-3 space-y-3 p-4">
+        <h3 className="text-base font-bold">
+          {editSlug ? tx('editBookTitle', 'বই এডিট করুন') : tx('adminUploadBook', 'বই আপলোড করুন')}
+        </h3>
         <input
           className="input"
           value={upTitle}
@@ -1353,12 +1484,18 @@ export default function AdminPage() {
           </label>
           <input
             id="admin-book-file"
+            key={`book-${upFormKey}`}
             className="input"
             type="file"
             accept=".pdf,.epub,application/pdf,application/epub+zip"
             onChange={(e) => handleUpBookFileChange(e.target.files?.[0] ?? null)}
           />
           {upBookFile && <p className="mt-1 text-xs text-mut">{upBookFile.name}</p>}
+          {editSlug && (
+            <p className="mt-1 text-xs text-mut">
+              {tx('editFileNote', 'নতুন ফাইল না বাছলে আগের ফাইলটাই থাকবে।')}
+            </p>
+          )}
         </div>
         <div>
           <label className="mb-1 block text-sm font-semibold" htmlFor="admin-cover-file">
@@ -1366,50 +1503,87 @@ export default function AdminPage() {
           </label>
           <input
             id="admin-cover-file"
+            key={`cover-${upFormKey}`}
             className="input"
             type="file"
             accept="image/*"
             onChange={(e) => setUpCoverFile(e.target.files?.[0] ?? null)}
           />
           {upCoverFile && <p className="mt-1 text-xs text-mut">{upCoverFile.name}</p>}
+          {editSlug && editCoverUrl && (
+            <img
+              src={editCoverUrl}
+              alt={tx('currentCover', 'বর্তমান কভার')}
+              className="mt-2 h-24 w-auto rounded-lg border border-line object-cover"
+            />
+          )}
+          {editSlug && !editCoverUrl && (
+            <p className="mt-1 text-xs text-mut">{tx('noCoverYet', 'এই বইয়ের এখনো কভার নেই।')}</p>
+          )}
+          {editSlug && (
+            <p className="mt-1 text-xs text-mut">
+              {tx('editCoverNote', 'নতুন কভার না বাছলে আগের কভারটাই থাকবে।')}
+            </p>
+          )}
           <p className="mt-1 text-xs text-mut">
             {tx('coverSizeNote', 'কভার ৩:৪ অনুপাতে ভালো দেখায় — ৬০০×৮০০ পিক্সেল।')}
           </p>
         </div>
-        <div className="flex flex-wrap gap-4 text-sm">
-          <label className="flex items-center gap-2">
-            <input
-              type="radio"
-              name="admin-publish"
-              checked={upPublishNow}
-              onChange={() => setUpPublishNow(true)}
-            />
-            {tx('publishNow', 'প্রকাশ করুন')}
-          </label>
-          <label className="flex items-center gap-2">
-            <input
-              type="radio"
-              name="admin-publish"
-              checked={!upPublishNow}
-              onChange={() => setUpPublishNow(false)}
-            />
-            {tx('keepDraft', 'ড্রাফট হিসেবে রাখুন')}
-          </label>
-        </div>
-        <p className="text-xs text-mut">
-          {upPublishNow
-            ? tx(
-                'publishNowNote',
-                'আপলোডের সঙ্গে সঙ্গে লাইব্রেরিতে দেখা যাবে — আলাদা অনুমোদন লাগবে না।',
-              )
-            : tx(
-                'draftNote',
-                'লাইব্রেরিতে দেখা যাবে না — শুধু Admin প্যানেলের ড্রাফট তালিকায় থাকবে, পরে এখান থেকে প্রকাশ করা যাবে।',
-              )}
-        </p>
+        {/* Edit mode: the publish/draft choice does not apply — the
+            book's status stays exactly as it is. */}
+        {editSlug ? (
+          <p className="text-xs text-mut">
+            {tx('editStatusNote', 'বইয়ের অবস্থা (প্রকাশিত) অপরিবর্তিত থাকবে।')}
+          </p>
+        ) : (
+          <>
+            <div className="flex flex-wrap gap-4 text-sm">
+              <label className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  name="admin-publish"
+                  checked={upPublishNow}
+                  onChange={() => setUpPublishNow(true)}
+                />
+                {tx('publishNow', 'প্রকাশ করুন')}
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  name="admin-publish"
+                  checked={!upPublishNow}
+                  onChange={() => setUpPublishNow(false)}
+                />
+                {tx('keepDraft', 'ড্রাফট হিসেবে রাখুন')}
+              </label>
+            </div>
+            <p className="text-xs text-mut">
+              {upPublishNow
+                ? tx(
+                    'publishNowNote',
+                    'আপলোডের সঙ্গে সঙ্গে লাইব্রেরিতে দেখা যাবে — আলাদা অনুমোদন লাগবে না।',
+                  )
+                : tx(
+                    'draftNote',
+                    'লাইব্রেরিতে দেখা যাবে না — শুধু Admin প্যানেলের ড্রাফট তালিকায় থাকবে, পরে এখান থেকে প্রকাশ করা যাবে।',
+                  )}
+            </p>
+          </>
+        )}
         <button type="submit" className="btn btn-primary w-full" disabled={upUploading}>
-          {upUploading ? tx('uploading', 'আপলোড হচ্ছে…') : tx('upload', 'বই আপলোড করুন')}
+          {upUploading
+            ? editSlug
+              ? tx('savingChanges', 'সংরক্ষণ হচ্ছে…')
+              : tx('uploading', 'আপলোড হচ্ছে…')
+            : editSlug
+              ? tx('saveChanges', 'পরিবর্তন সংরক্ষণ করুন')
+              : tx('upload', 'বই আপলোড করুন')}
         </button>
+        {editSlug && (
+          <button type="button" className="btn btn-ghost w-full" onClick={cancelEdit} disabled={upUploading}>
+            {tx('cancelEdit', 'বাতিল করুন')}
+          </button>
+        )}
         {/* Persistent inline result — stays under the button until the
             next submit, so a failed upload's reason is visible exactly
             where the admin is looking (the top toast vanishes in 4 s). */}
@@ -1497,6 +1671,13 @@ export default function AdminPage() {
                     </span>
                   ) : (
                     <span className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        onClick={() => void startEdit(b)}
+                      >
+                        {tx('editBook', 'এডিট করুন')}
+                      </button>
                       <button type="button" className="btn btn-ghost" onClick={() => void toggleTier(b)}>
                         {b.tier === 'premium' ? tx('makeFree', 'ফ্রি করুন') : tx('makePremium', 'প্রিমিয়াম করুন')}
                       </button>

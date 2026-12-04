@@ -218,6 +218,20 @@ export default function AdminPage() {
   const [upCoverFile, setUpCoverFile] = useState<File | null>(null)
   const [upPublishNow, setUpPublishNow] = useState(true)
   const [upUploading, setUpUploading] = useState(false)
+  // Persistent upload error shown directly under the "বই আপলোড করুন"
+  // button. showToast() renders at the top of the page and auto-hides
+  // after 4 s, so an admin scrolled down to the button never saw why an
+  // upload failed — this message stays put until the next attempt,
+  // a successful upload, or an edit to the form.
+  const [upError, setUpError] = useState('')
+  // Any edit to the upload form clears the stale error — the admin is
+  // already fixing the problem, so the old message must not linger.
+  useEffect(() => {
+    setUpError('')
+  }, [upTitle, upAuthorName, upDescription, upCategorySlug, upBookLang, upFormat, upTier, upPrice, upPages, upBookFile, upCoverFile, upPublishNow])
+  // Success message for the upload, shown under the button next to the
+  // error above — set on a successful upload, cleared on the next submit.
+  const [upSuccess, setUpSuccess] = useState('')
   const [publishingSlug, setPublishingSlug] = useState<string | null>(null)
   const [unpublishingSlug, setUnpublishingSlug] = useState<string | null>(null)
   // Toast with an optional action button (e.g. Trash undo — "ফিরিয়ে আনুন").
@@ -442,23 +456,31 @@ export default function AdminPage() {
   async function submitAdminUpload(e: FormEvent) {
     e.preventDefault()
     if (!user) return
+    // Fresh attempt: clear the previous inline result first.
+    setUpError('')
+    setUpSuccess('')
     if (!upTitle.trim() || !upDescription.trim()) {
+      setUpError(tx('fillTitleDesc', 'শিরোনাম আর বিবরণ — সব ঘর পূরণ করুন।'))
       showToast(tx('fillTitleDesc', 'শিরোনাম আর বিবরণ — সব ঘর পূরণ করুন।'))
       return
     }
     if (!upBookFile) {
+      setUpError(tx('fileRequired', 'বইয়ের PDF বা EPUB ফাইলটি বেছে নিন।'))
       showToast(tx('fileRequired', 'বইয়ের PDF বা EPUB ফাইলটি বেছে নিন।'))
       return
     }
     const priceNum = upTier === 'premium' ? Number(upPrice) : 0
     if (upTier === 'premium' && !(priceNum > 0)) {
+      setUpError(tx('invalidPrice', 'প্রিমিয়াম বইয়ের জন্য সঠিক দাম দিন।'))
       showToast(tx('invalidPrice', 'প্রিমিয়াম বইয়ের জন্য সঠিক দাম দিন।'))
       return
     }
     if (!isSupabaseConfigured()) {
+      setUpError(tx('demoNoSave', 'ডেমো মোড — বই আপলোড করা যাবে না।'))
       showToast(tx('demoNoSave', 'ডেমো মোড — বই আপলোড করা যাবে না।'))
       return
     }
+    setUpError('')
     setUpUploading(true)
     const res = await uploadAuthorBook({
       userId: user.id,
@@ -480,15 +502,17 @@ export default function AdminPage() {
       // A CHECK-constraint failure on 'draft' means migration 019 has
       // not been applied yet — publish-now still works, draft does not.
       if (!upPublishNow && res.error && /check constraint/i.test(res.error)) {
-        showToast(
-          tx(
-            'draftNotReady',
-            'ড্রাফট সুবিধা এখনো চালু হয়নি — ডাটাবেস আপডেট (019) চালানো হয়নি। এখন "প্রকাশ করুন" দিয়ে আপলোড করুন, অথবা 019 চালিয়ে ড্রাফট ব্যবহার করুন।',
-          ),
+        const msg = tx(
+          'draftNotReady',
+          'ড্রাফট সুবিধা এখনো চালু হয়নি — ডাটাবেস আপডেট (019) চালানো হয়নি। এখন "প্রকাশ করুন" দিয়ে আপলোড করুন, অথবা 019 চালিয়ে ড্রাফট ব্যবহার করুন।',
         )
+        setUpError(msg)
+        showToast(msg)
         return
       }
-      showToast(res.error ?? tx('uploadFail', 'বই আপলোড করা যায়নি।'))
+      const msg = res.error ?? tx('uploadFail', 'বই আপলোড করা যায়নি।')
+      setUpError(msg)
+      showToast(msg)
       return
     }
     setUpTitle('')
@@ -501,10 +525,14 @@ export default function AdminPage() {
     setUpCoverFile(null)
     if (upPublishNow) {
       await reloadAdminBooks()
-      showToast(tx('adminUploadPublished', 'বইটি প্রকাশ হয়েছে — লাইব্রেরিতে দেখা যাবে।'))
+      const msg = tx('adminUploadPublished', 'বইটি প্রকাশ হয়েছে — লাইব্রেরিতে দেখা যাবে।')
+      setUpSuccess(msg)
+      showToast(msg)
     } else {
       setDrafts(await fetchDraftBooks())
-      showToast(tx('adminUploadDraft', 'বইটি ড্রাফট হিসেবে রাখা হয়েছে — লাইব্রেরিতে দেখা যাবে না।'))
+      const msg = tx('adminUploadDraft', 'বইটি ড্রাফট হিসেবে রাখা হয়েছে — লাইব্রেরিতে দেখা যাবে না।')
+      setUpSuccess(msg)
+      showToast(msg)
     }
   }
 
@@ -1241,6 +1269,19 @@ export default function AdminPage() {
         <button type="submit" className="btn btn-primary w-full" disabled={upUploading}>
           {upUploading ? tx('uploading', 'আপলোড হচ্ছে…') : tx('upload', 'বই আপলোড করুন')}
         </button>
+        {/* Persistent inline result — stays under the button until the
+            next submit, so a failed upload's reason is visible exactly
+            where the admin is looking (the top toast vanishes in 4 s). */}
+        {upError && (
+          <p role="alert" className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm font-medium text-red-600">
+            {upError}
+          </p>
+        )}
+        {upSuccess && (
+          <p role="status" className="rounded-lg border border-green-600/40 bg-green-600/10 px-3 py-2 text-sm font-medium text-green-700">
+            {upSuccess}
+          </p>
+        )}
       </form>
 
       <div className={tableWrapCls}>

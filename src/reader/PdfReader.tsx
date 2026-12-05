@@ -124,18 +124,18 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
   // white; library = compact light-green; ivory = default glass.
   const ctrlBtnCls =
     theme === 'editorial'
-      ? 'w-8 h-8 shrink-0 rounded-xl border border-[#e6d9ba] bg-[#fffaf0] text-ink disabled:opacity-30'
+      ? 'w-9 h-9 rounded-xl border border-[#e6d9ba] bg-[#fffaf0] text-ink disabled:opacity-30'
       : theme === 'minimal'
-        ? 'w-8 h-8 shrink-0 rounded-lg border border-line bg-white text-ink disabled:opacity-30'
+        ? 'w-9 h-9 rounded-lg border border-line bg-white text-ink disabled:opacity-30'
         : theme === 'library'
-          ? 'w-8 h-8 shrink-0 rounded-lg border border-line bg-[#f6f9f6] text-ink disabled:opacity-30'
-          : 'w-8 h-8 shrink-0 rounded-xl border border-line bg-glass text-ink disabled:opacity-30'
+          ? 'w-9 h-9 rounded-lg border border-line bg-[#f6f9f6] text-ink disabled:opacity-30'
+          : 'w-9 h-9 rounded-xl border border-line bg-glass text-ink disabled:opacity-30'
   const pageInputCls =
     theme === 'editorial'
-      ? 'w-12 shrink-0 rounded-lg border border-[#e6d9ba] bg-[#fffaf0] px-1 py-1.5 text-center text-ink'
+      ? 'w-16 rounded-lg border border-[#e6d9ba] bg-[#fffaf0] px-2 py-1.5 text-center text-ink'
       : theme === 'minimal'
-        ? 'w-12 shrink-0 rounded-lg border border-line bg-white px-1 py-1.5 text-center text-ink'
-        : 'w-12 shrink-0 rounded-lg border border-line bg-input px-1 py-1.5 text-center text-ink'
+        ? 'w-16 rounded-lg border border-line bg-white px-2 py-1.5 text-center text-ink'
+        : 'w-16 rounded-lg border border-line bg-input px-2 py-1.5 text-center text-ink'
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const turnCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1078,17 +1078,17 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
                 /read/* routes, the chrome bottom bar is off for the PDF
                 reader, and the floating sound/timer buttons sit above
                 it, so nothing covers it. */}
-            <div className="sticky bottom-0 z-20 -mx-4 mt-4 border-t border-line bg-readerbg/95 px-2 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur">
+            <div className="sticky bottom-0 z-20 -mx-4 mt-4 border-t border-line bg-readerbg/95 px-4 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur">
               <div className="h-1.5 rounded-full bg-line overflow-hidden">
                 <i
                   className={`block h-full rounded-full transition-[width] duration-300 ${theme === 'editorial' ? 'bg-gold' : 'bg-acc'}`}
                   style={{ width: `${Math.round(pct * 100)}%` }}
                 />
               </div>
-              {/* First row must fit a ~360px phone with nothing cut off:
-                  compact buttons (w-8), tight toggle (px-2, 13px), narrow
-                  page input (w-12), small gaps — total ≈ 320px. */}
-              <div className="mt-2 flex items-center justify-center gap-1.5 whitespace-nowrap text-sm">
+              {/* Row 1 — big controls only: prev + 3-button mode toggle +
+                  next. The page number lives on row 2, so the big bar
+                  fits a ~360px phone with nothing cut off. */}
+              <div className="mt-2 flex items-center justify-center gap-2 whitespace-nowrap text-sm">
                 <button
                   type="button"
                   onClick={() => goTo(page - 1)}
@@ -1099,7 +1099,7 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
                   ‹
                 </button>
                 <div
-                  className="flex shrink-0 overflow-hidden rounded-lg border border-line text-[13px]"
+                  className="flex overflow-hidden rounded-lg border border-line"
                   role="group"
                   aria-label={bn ? 'পড়ার ধরন' : 'Reading mode'}
                 >
@@ -1109,8 +1109,8 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
                     aria-pressed={mode === 'page'}
                     className={
                       mode === 'page'
-                        ? 'px-2 py-1.5 bg-acc text-white font-semibold'
-                        : 'px-2 py-1.5 text-mut'
+                        ? 'px-3 py-1.5 bg-acc text-white font-semibold'
+                        : 'px-3 py-1.5 text-mut'
                     }
                   >
                     {bn ? 'পৃষ্ঠা' : 'Page'}
@@ -1121,8 +1121,8 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
                     aria-pressed={mode === 'scroll'}
                     className={
                       mode === 'scroll'
-                        ? 'px-2 py-1.5 bg-acc text-white font-semibold'
-                        : 'px-2 py-1.5 text-mut'
+                        ? 'px-3 py-1.5 bg-acc text-white font-semibold'
+                        : 'px-3 py-1.5 text-mut'
                     }
                   >
                     {bn ? 'স্ক্রল' : 'Scroll'}
@@ -1133,23 +1133,13 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
                     aria-pressed={mode === 'text'}
                     className={
                       mode === 'text'
-                        ? 'px-2 py-1.5 bg-acc text-white font-semibold'
-                        : 'px-2 py-1.5 text-mut'
+                        ? 'px-3 py-1.5 bg-acc text-white font-semibold'
+                        : 'px-3 py-1.5 text-mut'
                     }
                   >
                     {bn ? 'লেখা' : 'Text'}
                   </button>
                 </div>
-                <input
-                  type="number"
-                  min={1}
-                  max={total}
-                  value={page}
-                  onChange={(e) => goTo(Number(e.target.value) || 1)}
-                  className={pageInputCls}
-                  aria-label={bn ? 'পৃষ্ঠা নম্বর' : 'Page number'}
-                />
-                <span className="shrink-0 text-mut">/ {total}</span>
                 <button
                   type="button"
                   onClick={() => goTo(page + 1)}
@@ -1160,7 +1150,18 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
                   ›
                 </button>
               </div>
-              <div className="mt-2 flex items-center justify-center gap-3 text-sm">
+              {/* Row 2 — page number + size controls, all big. */}
+              <div className="mt-2 flex items-center justify-center gap-3 whitespace-nowrap text-sm">
+                <input
+                  type="number"
+                  min={1}
+                  max={total}
+                  value={page}
+                  onChange={(e) => goTo(Number(e.target.value) || 1)}
+                  className={pageInputCls}
+                  aria-label={bn ? 'পৃষ্ঠা নম্বর' : 'Page number'}
+                />
+                <span className="text-mut">/ {total}</span>
                 {mode === 'text' ? (
                   <>
                     <button

@@ -271,18 +271,54 @@ type LineOut = { y: number; fs: number; text: string };
 
 type PageImage = { topY: number; src: string };
 
-/** Convert a pdf.js image object to a downscaled JPEG data URL.
- *  `kind`: 1 = grayscale (1 byte/px), 2 = RGB (3 bytes/px),
- *  3 = RGBA (4 bytes/px). */
-function imageToDataUrl(img: {
+/** The image object `page.objs.get()` resolves to in pdfjs-dist 4.x.
+ *  The worker sends an ImageBitmap when OffscreenCanvas is supported
+ *  (Chrome) — then `data` is null and there is NO `kind`. Without
+ *  OffscreenCanvas the worker sends raw pixel bytes with kind 1 =
+ *  grayscale (1 byte/px), 2 = RGB (3 bytes/px), 3 = RGBA (4 bytes/px).
+ *  (The old code assumed the pre-4.x shape `{kind, data}` only, so
+ *  `img.data` was null, the conversion threw, and every image was
+ *  silently dropped — লেখা mode showed text but no images.) */
+type PdfImageObj = {
   width: number;
   height: number;
-  kind: number;
-  data: Uint8Array | Uint8ClampedArray;
-}): string | null {
+  kind?: number;
+  data?: Uint8Array | Uint8ClampedArray | null;
+  bitmap?: ImageBitmap | null;
+};
+
+/** Convert a pdf.js image object to a downscaled JPEG data URL. */
+function imageToDataUrl(img: PdfImageObj): string | null {
   try {
-    const { width, height, kind } = img;
-    if (!width || !height || !img.data) return null;
+    const { width, height } = img;
+    if (!width || !height) return null;
+    // Downscale to at most 900 px wide — chapter art is shown at ~700 px.
+    const MAX_W = 900;
+    // Modern path: the worker already decoded the image into an
+    // ImageBitmap — draw it (downscaling in the same step) and export.
+    // (Do NOT close the bitmap: page.objs caches it and the canvas
+    // renderer draws the same object in page/scroll mode.)
+    if (img.bitmap) {
+      const scale = width > MAX_W ? MAX_W / width : 1;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(width * scale));
+      canvas.height = Math.max(1, Math.round(height * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(img.bitmap, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/jpeg', 0.82);
+    }
+    // Legacy / no-OffscreenCanvas path: raw pixel bytes + kind.
+    if (!img.data) return null;
+    let kind = img.kind;
+    if (kind !== 1 && kind !== 2 && kind !== 3) {
+      // No kind on the object — infer it from the byte length.
+      const n = img.data.length;
+      if (n === width * height * 4) kind = 3;
+      else if (n === width * height * 3) kind = 2;
+      else if (n === width * height) kind = 1;
+      else return null;
+    }
     const src = img.data as Uint8Array;
     const rgba = new Uint8ClampedArray(width * height * 4);
     if (kind === 3) {
@@ -311,7 +347,6 @@ function imageToDataUrl(img: {
     if (!fctx) return null;
     fctx.putImageData(new ImageData(rgba, width, height), 0, 0);
     // Downscale to at most 900 px wide — chapter art is shown at ~700 px.
-    const MAX_W = 900;
     if (width <= MAX_W) return full.toDataURL('image/jpeg', 0.82);
     const small = document.createElement('canvas');
     const scale = MAX_W / width;
@@ -461,14 +496,7 @@ async function extractPage(
             continue;
           // Skip tiny images (icons / ornaments): chapter art is large.
           if (obj.width < 200 || obj.height < 100) continue;
-          const src = imageToDataUrl(
-            obj as unknown as {
-              width: number;
-              height: number;
-              kind: number;
-              data: Uint8Array;
-            },
-          );
+          const src = imageToDataUrl(obj as unknown as PdfImageObj);
           if (src) images.push({ topY: f.topY, src });
         } catch {
           /* one bad image must not kill the page */

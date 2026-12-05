@@ -6,6 +6,7 @@ import { useApp } from '../contexts/AppContext';
 import ReaderChrome from './ReaderChrome';
 import InBookSearch from '../components/InBookSearch';
 import { searchPdf, type PdfMatch } from '../lib/bookSearch';
+import { extractPdfText, searchExtractedText, type ExtractedPage } from '../lib/pdfText';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = PdfWorker;
 
@@ -18,23 +19,41 @@ export type PdfReaderProps = {
 };
 
 /** Reading mode: 'page' = one page at a time (default), 'scroll' = one
- *  continuous vertical scroll. Persisted in localStorage.
+ *  continuous vertical scroll of page bitmaps, 'text' = reflowed text
+ *  ("লেখা": pdf.js getTextContent cleaned up by src/lib/pdfText.ts —
+ *  pre-base vowel reorder, fake-space removal, paragraph grouping —
+ *  rendered as flowing HTML at a chosen font size). Persisted in
+ *  localStorage.
  *
- *  NOTE — text/reflow mode ("লেখা") was investigated in Dec 2026 and
- *  deliberately NOT shipped: this book's PDF has a broken ToUnicode map
- *  (several pre-base Bengali vowel glyphs map to nothing, and ligature
- *  glyphs duplicate their vowels), so pdf.js getTextContent returns
- *  wrong Bengali words (e.g. টেকনাফে → টেকেনাফে, দেখছি → দেখেছি) and
- *  the corruption is not repairable from the extracted text alone.
- *  A reflow mode needs a PDF whose text layer is correctly encoded. */
-type ReadMode = 'page' | 'scroll';
+ *  Text mode became possible in Dec 2026 when the book's PDF was
+ *  rebuilt with a correct ToUnicode map (the old file's ligature
+ *  glyphs mapped to U+0000, so words like টেকনাফ could never be
+ *  recovered). Accuracy on this book is ~95% of words; the known
+ *  wart is a few glued word pairs at word-final conjuncts
+ *  (e.g. "বৃদ্ধচাচা"). Search runs on the same cleaned text, never
+ *  on the raw pdf.js items. */
+type ReadMode = 'page' | 'scroll' | 'text';
 const MODE_KEY = 'readora_pdf_read_mode';
 
 function readStoredMode(): ReadMode {
   try {
-    return window.localStorage.getItem(MODE_KEY) === 'scroll' ? 'scroll' : 'page';
+    const v = window.localStorage.getItem(MODE_KEY);
+    return v === 'scroll' || v === 'text' ? v : 'page';
   } catch {
     return 'page';
+  }
+}
+
+/** Read a number from localStorage (same helper TextReader uses for
+ *  the shared 'rfs' font-size key). */
+function readNum(key: string, fallback: number): number {
+  try {
+    const v = window.localStorage.getItem(key);
+    if (v === null) return fallback;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fallback;
+  } catch {
+    return fallback;
   }
 }
 
@@ -137,8 +156,37 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
   const [searchResults, setSearchResults] = useState<PdfMatch[]>([]);
   const [searching, setSearching] = useState(false);
 
-  // ---- reading mode: 'page' (default) or 'scroll', persisted ----
+  // ---- reading mode: 'page' (default), 'scroll' or 'text', persisted ----
   const [mode, setMode] = useState<ReadMode>(readStoredMode);
+
+  // ---- text ("লেখা") mode ----
+  // Extracted pages, cached in a ref so search and jump can use them
+  // without waiting on state. Extraction runs lazily on first entry
+  // into text mode (or on the first search) and takes ~2 s for a
+  // 53-page book; the progress bar shows it.
+  const textPagesRef = useRef<ExtractedPage[] | null>(null);
+  const textExtractingRef = useRef(false);
+  const [textPages, setTextPages] = useState<ExtractedPage[] | null>(null);
+  const [textExtracting, setTextExtracting] = useState(false);
+  const [textProgress, setTextProgress] = useState(0);
+  // True when the PDF yielded no text AND no images at all (a scanned
+  // book with no extractable content) — text mode then shows a notice
+  // with a way back to page mode instead of a blank screen.
+  const [textEmpty, setTextEmpty] = useState(false);
+  // Font size for text mode, shared with TextReader via the 'rfs'
+  // localStorage key (15–30 px, default 18). The bottom-bar −/+ row
+  // controls THIS in text mode (fixed width, reflow — no panning),
+  // and the bitmap zoom in page/scroll modes.
+  const [fontSize, setFontSize] = useState(() => {
+    const v = readNum('rfs', 18);
+    return Math.min(30, Math.max(15, v));
+  });
+  // Section wrappers per PDF page (data-page), for scroll tracking
+  // and for jumping to a page / search match.
+  const textWrapRefs = useRef(new Map<number, HTMLDivElement>());
+  // The paragraph a search jump landed on — flashed briefly so the
+  // eye finds it. { page, block index within that page }.
+  const [flashPara, setFlashPara] = useState<{ page: number; para: number } | null>(null);
 
   // ---- page-turn crossfade (page mode) ----
   // The old turn felt abrupt because the wrapper remounted per page
@@ -266,6 +314,61 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
     [settleTurn],
   );
 
+  // ---- text ("লেখা") mode: extraction, scrolling, font size ----
+
+  /** Run the text extraction once and cache it (ref + state). Returns
+   *  null when the document isn't loaded or extraction failed. Safe
+   *  to call repeatedly — concurrent calls share the one run. */
+  const ensureTextExtracted = useCallback(async (): Promise<ExtractedPage[] | null> => {
+    if (textPagesRef.current) return textPagesRef.current;
+    const doc = docRef.current;
+    if (!doc || textExtractingRef.current) return textPagesRef.current;
+    textExtractingRef.current = true;
+    setTextExtracting(true);
+    setTextProgress(0);
+    try {
+      const pages = await extractPdfText(doc, (done) => setTextProgress(done));
+      textPagesRef.current = pages;
+      setTextPages(pages);
+      setTextEmpty(pages.every((pg) => pg.blocks.length === 0));
+      return pages;
+    } catch {
+      return null;
+    } finally {
+      textExtractingRef.current = false;
+      setTextExtracting(false);
+    }
+  }, []);
+
+  const setTextWrapRef = useCallback(
+    (p: number) => (el: HTMLDivElement | null) => {
+      if (el) textWrapRefs.current.set(p, el);
+      else textWrapRefs.current.delete(p);
+    },
+    [],
+  );
+
+  const scrollToTextPage = useCallback((p: number, behavior: ScrollBehavior) => {
+    const el = textWrapRefs.current.get(p);
+    if (!el) return;
+    const top = el.getBoundingClientRect().top + window.scrollY - 72;
+    window.scrollTo({ top: Math.max(0, top), behavior });
+  }, []);
+
+  /** Font size for text mode (15–30 px, shared 'rfs' key with
+   *  TextReader). Reflow moves the page tops, so re-anchor to the
+   *  current page's section after the re-render. */
+  const changeFontSize = useCallback((v: number) => {
+    const clamped = Math.min(30, Math.max(15, v));
+    setFontSize(clamped);
+    try {
+      window.localStorage.setItem('rfs', String(clamped));
+    } catch {
+      /* private mode — the choice just won't persist */
+    }
+    window.setTimeout(() => scrollToTextPage(pageRef.current, 'auto'), 0);
+  }, [scrollToTextPage]);
+
   // ---- scroll mode: one canvas per page, rendered lazily ----
   // Only pages near the viewport (visible ±1, via IntersectionObserver)
   // are rendered; pages that scroll away have their render cancelled
@@ -307,6 +410,12 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
     setPage(Math.max(1, startPageRef.current));
     setPageRatio(null);
     renderedRef.current = {};
+    textPagesRef.current = null;
+    textExtractingRef.current = false;
+    setTextPages(null);
+    setTextEmpty(false);
+    setTextProgress(0);
+    setFlashPara(null);
     paintedRef.current = null;
     setShownZoom(1);
     setTurn(null);
@@ -537,6 +646,56 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
     return () => cancelAnimationFrame(raf);
   }, [mode, total, loading, error, scrollToPage]);
 
+  // ---- text ("লেখা") mode effects ----
+
+  // Lazy extraction: start it the first time text mode is entered
+  // (the document must be loaded). Cached, so re-entering is instant.
+  useEffect(() => {
+    if (mode !== 'text' || loading || error || total <= 0) return;
+    void ensureTextExtracted();
+  }, [mode, loading, error, total, ensureTextExtracted]);
+
+  // Text mode: the current page is the most visible section. Runs on
+  // scroll (rAF-throttled) so the progress bar, page label and saved
+  // resume position follow the scroll — same pattern as scroll mode.
+  useEffect(() => {
+    if (mode !== 'text' || total <= 0 || !textPages) return;
+    let raf = 0;
+    const update = () => {
+      raf = 0;
+      const vh = window.innerHeight;
+      let best = -1;
+      let bestVisible = 0;
+      textWrapRefs.current.forEach((el, p) => {
+        const r = el.getBoundingClientRect();
+        const visible = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
+        if (visible > bestVisible) {
+          bestVisible = visible;
+          best = p;
+        }
+      });
+      if (best > 0) setPage((cur) => (cur === best ? cur : best));
+    };
+    const onScroll = () => {
+      if (!raf) raf = requestAnimationFrame(update);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    update();
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [mode, total, textPages]);
+
+  // Text mode: when the sections exist (extraction done, or switching
+  // into text mode with the cache warm), start scrolled to the
+  // current (resume) page.
+  useEffect(() => {
+    if (mode !== 'text' || total <= 0 || loading || error || !textPages) return;
+    const raf = requestAnimationFrame(() => scrollToTextPage(pageRef.current, 'auto'));
+    return () => cancelAnimationFrame(raf);
+  }, [mode, total, loading, error, textPages, scrollToTextPage]);
+
   useEffect(() => {
     if (total > 0) onProgressRef.current?.(page, total);
   }, [page, total]);
@@ -546,7 +705,14 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
       if (!total) return;
       const target = Math.min(Math.max(1, p), total);
       pokeChrome();
-      if (mode === 'scroll') {
+      if (mode === 'text') {
+        // Same pattern as scroll mode. If extraction hasn't finished
+        // yet the section doesn't exist and the scroll is a no-op —
+        // the enter-text-mode effect scrolls to this page once the
+        // sections arrive.
+        setPage(target);
+        scrollToTextPage(target, 'smooth');
+      } else if (mode === 'scroll') {
         // The scroll handler confirms the page as it becomes most
         // visible; set it now so the input + progress update at once.
         setPage(target);
@@ -555,35 +721,66 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
         startTurn(target);
       }
     },
-    [total, pokeChrome, mode, scrollToPage, startTurn],
+    [total, pokeChrome, mode, scrollToPage, scrollToTextPage, startTurn],
   );
 
-  // ---- in-book search (Batch 2): pdf.js getTextContent per page.
-  // Canvas-only rendering, so a jump lands on the page and the matched
-  // snippet is shown as a toast (no in-page highlight is possible).
-  // NOTE: search uses the PDF's text layer — for this book that layer
-  // is partly corrupted (broken ToUnicode, see the ReadMode note
-  // above), so some Bengali words may not match. The reader itself is
-  // unaffected: it shows the rendered page, not the text layer.
+  // ---- in-book search ----
+  // Search runs on the CLEANED extracted text (src/lib/pdfText.ts):
+  // the raw pdf.js items split Bengali words across items
+  // ("েটক"+"নাফ"), so a query like "টেকনাফ" never matches the raw
+  // join in searchPdf. Extraction is cached, so the first search in
+  // a session pays the ~2 s extraction and later ones are instant.
+  // Fallback to searchPdf only when extraction fails (e.g. a PDF
+  // whose text layer pdf.js cannot read at all).
   const handleSearch = useCallback(async (query: string) => {
     const doc = docRef.current;
     if (!doc) return;
     setSearching(true);
     try {
-      const hits = await searchPdf(doc, query);
+      const pages = await ensureTextExtracted();
+      const hits = pages ? searchExtractedText(pages, query) : await searchPdf(doc, query);
       setSearchResults(hits);
     } finally {
       setSearching(false);
     }
-  }, []);
+  }, [ensureTextExtracted]);
 
   const jumpToMatch = useCallback(
     (m: PdfMatch) => {
       setSearchOpen(false);
-      goTo(m.page);
-      toast(m.context);
+      if (mode === 'text') {
+        // Scroll to the page's section and flash the paragraph that
+        // holds the match, so the eye finds it in the flowing text.
+        void ensureTextExtracted().then((pages) => {
+          goTo(m.page);
+          if (!pages) return;
+          const pg = pages[m.page - 1];
+          if (!pg) return;
+          let paraIdx = -1;
+          for (let i = 0; i < pg.blocks.length; i++) {
+            const b = pg.blocks[i];
+            if ((b.kind === 'para' || b.kind === 'heading') && b.text.indexOf(m.text) >= 0) {
+              paraIdx = i;
+              break;
+            }
+          }
+          if (paraIdx >= 0) {
+            setFlashPara({ page: m.page, para: paraIdx });
+            window.setTimeout(
+              () =>
+                setFlashPara((cur) =>
+                  cur && cur.page === m.page && cur.para === paraIdx ? null : cur,
+                ),
+              2500,
+            );
+          }
+        });
+      } else {
+        goTo(m.page);
+        toast(m.context);
+      }
     },
-    [goTo, toast],
+    [goTo, toast, mode, ensureTextExtracted],
   );
 
   useEffect(() => {
@@ -719,7 +916,86 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
 
         {!loading && !error && total > 0 && (
           <>
-            {mode === 'scroll' ? (
+            {mode === 'text' ? (
+              textExtracting ? (
+                <div className="py-24 text-center">
+                  <div className="mx-auto mb-4 h-8 w-8 animate-spin rounded-full border-2 border-line border-t-acc" />
+                  <p className="text-mut">
+                    {bn
+                      ? `লেখা তৈরি হচ্ছে… ${textProgress}/${total} পৃষ্ঠা`
+                      : `Preparing text… ${textProgress}/${total} pages`}
+                  </p>
+                </div>
+              ) : textEmpty || !textPages ? (
+                <div className="py-24 text-center">
+                  <p className="text-lg font-semibold mb-2">
+                    {bn ? 'এই বইয়ে লেখা পাওয়া যায়নি' : 'No extractable text in this book'}
+                  </p>
+                  <p className="text-mut text-sm mb-4">
+                    {bn
+                      ? 'এটি স্ক্যান করা বই হতে পারে। পৃষ্ঠা মোডে পড়ো।'
+                      : 'This may be a scanned book. Read it in page mode.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setReadMode('page')}
+                    className="rounded-lg bg-acc px-4 py-2 font-semibold text-white"
+                  >
+                    {bn ? 'পৃষ্ঠা মোডে যাও' : 'Go to page mode'}
+                  </button>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-6">
+                  {textPages.map((pg) => (
+                    <section
+                      key={pg.page}
+                      ref={setTextWrapRef(pg.page)}
+                      data-page={pg.page}
+                      className="scroll-mt-20"
+                    >
+                      {pg.blocks.map((b, bi) => {
+                        const isFlash =
+                          flashPara?.page === pg.page && flashPara?.para === bi;
+                        const flashStyle = isFlash
+                          ? { background: 'rgba(250, 204, 21, 0.35)' }
+                          : undefined;
+                        if (b.kind === 'image') {
+                          return (
+                            <img
+                              key={bi}
+                              src={b.src}
+                              alt=""
+                              loading="lazy"
+                              className="mb-2 w-full rounded-lg shadow-card"
+                            />
+                          );
+                        }
+                        if (b.kind === 'heading') {
+                          return (
+                            <h2
+                              key={bi}
+                              style={{ fontSize: `${fontSize + 6}px`, ...flashStyle }}
+                              className="mb-2 rounded px-1 font-bold leading-snug text-ink"
+                            >
+                              {b.text}
+                            </h2>
+                          );
+                        }
+                        return (
+                          <p
+                            key={bi}
+                            style={{ fontSize: `${fontSize}px`, lineHeight: 1.9, ...flashStyle }}
+                            className="mb-3 rounded px-1 text-readerink"
+                          >
+                            {b.text}
+                          </p>
+                        );
+                      })}
+                    </section>
+                  ))}
+                </div>
+              )
+            ) : mode === 'scroll' ? (
               <div className="flex flex-col gap-4 overflow-x-auto">
                 {Array.from({ length: total }, (_, i) => i + 1).map((p) => (
                   <div
@@ -837,6 +1113,18 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
                   >
                     {bn ? 'স্ক্রল' : 'Scroll'}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setReadMode('text')}
+                    aria-pressed={mode === 'text'}
+                    className={
+                      mode === 'text'
+                        ? 'px-3 py-1.5 bg-acc text-white font-semibold'
+                        : 'px-3 py-1.5 text-mut'
+                    }
+                  >
+                    {bn ? 'লেখা' : 'Text'}
+                  </button>
                 </div>
                 <input
                   type="number"
@@ -859,25 +1147,51 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
                 </button>
               </div>
               <div className="mt-2 flex items-center justify-center gap-3 text-sm">
-                <button
-                  type="button"
-                  onClick={() => changeZoom(Math.max(0.5, +(zoom - 0.25).toFixed(2)))}
-                  disabled={zoom <= 0.5}
-                  className={ctrlBtnCls}
-                  aria-label="Zoom out"
-                >
-                  −
-                </button>
-                <span className="w-14 text-center text-mut">{Math.round(zoom * 100)}%</span>
-                <button
-                  type="button"
-                  onClick={() => changeZoom(Math.min(2, +(zoom + 0.25).toFixed(2)))}
-                  disabled={zoom >= 2}
-                  className={ctrlBtnCls}
-                  aria-label="Zoom in"
-                >
-                  +
-                </button>
+                {mode === 'text' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => changeFontSize(fontSize - 1)}
+                      disabled={fontSize <= 15}
+                      className={ctrlBtnCls}
+                      aria-label={bn ? 'অক্ষর ছোট করো' : 'Decrease font size'}
+                    >
+                      −
+                    </button>
+                    <span className="w-14 text-center text-mut">{fontSize}px</span>
+                    <button
+                      type="button"
+                      onClick={() => changeFontSize(fontSize + 1)}
+                      disabled={fontSize >= 30}
+                      className={ctrlBtnCls}
+                      aria-label={bn ? 'অক্ষর বড় করো' : 'Increase font size'}
+                    >
+                      +
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => changeZoom(Math.max(0.5, +(zoom - 0.25).toFixed(2)))}
+                      disabled={zoom <= 0.5}
+                      className={ctrlBtnCls}
+                      aria-label="Zoom out"
+                    >
+                      −
+                    </button>
+                    <span className="w-14 text-center text-mut">{Math.round(zoom * 100)}%</span>
+                    <button
+                      type="button"
+                      onClick={() => changeZoom(Math.min(2, +(zoom + 0.25).toFixed(2)))}
+                      disabled={zoom >= 2}
+                      className={ctrlBtnCls}
+                      aria-label="Zoom in"
+                    >
+                      +
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           </>

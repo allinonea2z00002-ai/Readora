@@ -34,6 +34,7 @@ export type PdfReaderProps = {
  *  on the raw pdf.js items. */
 type ReadMode = 'page' | 'scroll' | 'text';
 const MODE_KEY = 'readora_pdf_read_mode';
+const ZOOM_KEY = 'readora_pdf_zoom';
 
 function readStoredMode(): ReadMode {
   try {
@@ -146,7 +147,12 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
 
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(() => Math.max(1, startPage ?? 1));
-  const [zoom, setZoom] = useState(1);
+  // Page/scroll zoom, persisted like the mode and the text-mode font
+  // size — a refresh used to reset it to 100% every time.
+  const [zoom, setZoom] = useState(() => {
+    const v = readNum(ZOOM_KEY, 1);
+    return Math.min(2, Math.max(0.5, v));
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [chromeVisible, setChromeVisible] = useState(true);
@@ -310,6 +316,11 @@ export default function PdfReader({ fileUrl, startPage, onProgress, onClose }: P
     (next: number) => {
       settleTurn();
       setZoom(next);
+      try {
+        window.localStorage.setItem(ZOOM_KEY, String(next));
+      } catch {
+        /* private mode — the choice just won't persist */
+      }
     },
     [settleTurn],
   );
